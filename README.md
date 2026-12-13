@@ -42,3 +42,9 @@ python3 tests/check_schemas.py
 ```
 
 The second command fetches and verifies 13 [upstream CRDs](https://github.com/GoogleCloudPlatform/k8s-config-connector/tree/e054b6f9780990ef3e60aa0cd17be8fa964cfdc0/config/crds/resources) and compares the pinned Orders file. For offline structural checks supply `--cache DIRECTORY` with the files in [schema-sha256.json](tests/schema-sha256.json). Neither test needs credentials or writes to a cluster. Generated fixtures contain synthetic project and billing IDs.
+
+### Private test with a reserved Orders project
+
+For the platform-owned, data-free development fixture, the private settings can explicitly include `"reserveOrdersOnly": true` and an empty `groups` mapping. The platform project still needs billing. The writer creates and checks the Orders project under the selected folder but omits billing linkage, API enablement, Shared VPC service attachment and team grants for that project. The namespace can run the smoke test. Project readiness in this mode means only that its identity is reserved. This mode cannot validate a fully connected domain.
+
+Keep the flag absent for ordinary provisioning. It never switches on automatically after a failure. Do not use it to detach billing. The writer rejects changes to previously created project requests. A transition requires separate verification of the project ID, folder, current billing state and ownership before an operator changes the existing declaration.

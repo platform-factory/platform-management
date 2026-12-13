@@ -128,6 +128,23 @@ class Handoff(unittest.TestCase):
         self.assertIn(cfg["installerExpiresAt"], docs[-1]["spec"]["condition"]["expression"])
         self.assertEqual(docs[-1]["spec"]["resourceRef"]["name"], host)
 
+    def test_reservation(self):
+        cfg = dict(settings(), reserveOrdersOnly=True)
+        host, orders = plan.project_ids(cfg)
+        docs = resources(cfg)
+        self.assertEqual(len(docs), 24)
+        host_doc, order_doc = docs[:2]
+        self.assertEqual(host_doc["spec"]["billingAccountRef"]["external"], cfg["billingAccount"])
+        self.assertEqual(order_doc["spec"]["resourceID"], orders)
+        self.assertNotIn("billingAccountRef", order_doc["spec"])
+        self.assertFalse(any(d["kind"] == "ComputeSharedVPCServiceProject" for d in docs))
+        for d in docs[2:]:
+            self.assertNotIn(orders, json.dumps(d))
+        with self.assertRaises(ValueError):
+            resources(dict(cfg, groups={"orders-engineering": "team@example.org"}))
+        with self.assertRaises(ValueError):
+            resources(dict(cfg, reserveOrdersOnly="true"))
+
     def test_optional_group(self):
         cfg = settings()
         cfg["groups"]["orders-engineering"] = "orders@example.org"

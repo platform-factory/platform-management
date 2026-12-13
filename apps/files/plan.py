@@ -52,7 +52,7 @@ def load(path):
 
 def validate(cfg, now=None, active=True):
     check(
-        set(cfg)
+        set(cfg) - {"reserveOrdersOnly"}
         == {
             "enabled",
             "billingAccount",
@@ -77,6 +77,9 @@ def validate(cfg, now=None, active=True):
         isinstance(cfg["groups"], dict) and set(cfg["groups"]) <= {"orders-engineering"},
         "expected optional orders-engineering mapping",
     )
+    reserve = cfg.get("reserveOrdersOnly", False)
+    check(isinstance(reserve, bool), "reserveOrdersOnly must be a boolean")
+    check(not reserve or not cfg["groups"], "reserved project cannot grant team access")
     if cfg["groups"]:
         check(
             re.fullmatch(
@@ -162,7 +165,9 @@ def batches(cfg, env, installer_email, management_project):
         "invalid management or installer identity",
     )
     region, zone, ranges = env["region"], env["zone"], env["ranges"]
+    reserve = cfg.get("reserveOrdersOnly", False)
     ids = [host, orders]
+    billed = [host] if reserve else ids
 
     def host_object(kind, name, spec):
         return resource(kind, name, spec, host)
@@ -197,14 +202,14 @@ def batches(cfg, env, installer_email, management_project):
                     "name": p,
                     "resourceID": p,
                     "folderRef": {"external": cfg["folderId"]},
-                    "billingAccountRef": {"external": cfg["billingAccount"]},
+                    **({"billingAccountRef": {"external": cfg["billingAccount"]}} if p in billed else {}),
                 },
                 annotations={ANNOTATION + "auto-create-network": "false"},
             )
             for p in ids
         ],
     )
-    yield "service-usage", [services(project, ["serviceusage"])[0] for project in ids]
+    yield "service-usage", [services(project, ["serviceusage"])[0] for project in billed]
     shared = [
         "compute",
         "iam",
@@ -216,7 +221,7 @@ def batches(cfg, env, installer_email, management_project):
     ]
     yield (
         "apis",
-        services(host, shared + ["container", "servicenetworking"]) + services(orders, shared),
+        services(host, shared + ["container", "servicenetworking"]) + ([] if reserve else services(orders, shared)),
     )
     yield "shared-vpc-host", [host_object("ComputeSharedVPCHostProject", "dev-host", None)]
     network = {"name": "dev-vpc"}
@@ -234,12 +239,14 @@ def batches(cfg, env, installer_email, management_project):
                 node,
                 {"resourceID": node, "displayName": "Development GKE nodes"},
             ),
+        ]
+        + ([] if reserve else [
             host_object(
                 "ComputeSharedVPCServiceProject",
                 "dev-orders",
                 {"projectRef": {"name": orders}, "deletionPolicy": "ABANDON"},
             ),
-        ],
+        ]),
     )
     node_email = f"{node}@{host}.iam.gserviceaccount.com"
     access = [
