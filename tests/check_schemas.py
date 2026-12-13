@@ -56,6 +56,8 @@ if __name__ == "__main__":
         for doc in docs:
             schemas[doc["kind"]].validate(doc)
         print(f"{len(docs)} resources pass {len(schemas)} pinned schemas")
+    for doc in resources(dict(settings(), reserveOrdersOnly=True)):
+        schemas[doc["kind"]].validate(doc)
     if not args.cache:
         url = (
             "https://raw.githubusercontent.com/platform-factory/platform-domains/"
