@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import runner
-from plan import approved, check, child_values, project_ids, resource, validate
+from plan import check, child_values, environment, project_ids, resource, validate_bootstrap
 
 ARTIFACTS = {
     "kubectl": (
@@ -64,6 +64,9 @@ def tools():
 
 
 def root(cfg, cluster_id):
+    helm = {"valuesObject": child_values(cfg)}
+    if environment(cfg) == "staging":
+        helm["valueFiles"] = ["values-staging.yaml"]
     return {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Application",
@@ -74,7 +77,7 @@ def root(cfg, cluster_id):
                 "repoURL": "https://github.com/platform-factory/platform-config.git",
                 "targetRevision": "main",
                 "path": "fleet/dev",
-                "helm": {"valuesObject": child_values(cfg)},
+                "helm": helm,
             },
             "destination": {"server": "https://kubernetes.default.svc", "namespace": "argocd"},
             "syncPolicy": {
@@ -93,6 +96,8 @@ def verify(cfg, env, obj, live):
     check(
         obj
         and runner.ready(obj)
+        and obj["metadata"]["name"] == env["cluster"]
+        and env["environment"] == environment(cfg)
         and obj["metadata"]["annotations"]["cnrm.cloud.google.com/project-id"] == host,
         "unexpected cluster owner",
     )
@@ -259,8 +264,7 @@ def install(cfg, cluster_id):
 
 def main():
     cfg, env = runner.settings()
-    validate(cfg)
-    approved(env, (runner.HERE / "orders.yaml").read_bytes())
+    validate_bootstrap(cfg, env, os.environ["INSTALLER_EMAIL"], os.environ["MANAGEMENT_PROJECT"])
     os.umask(0o077)
     with tempfile.TemporaryDirectory() as path:
         os.chdir(path)

@@ -1,3 +1,4 @@
+{{- $targets := include "management.bootstraps" . | mustFromJson }}
 {{- range $name := list "environment-writer" "child-installer" }}
 ---
 apiVersion: v1
@@ -30,6 +31,7 @@ kind: Role
 metadata:
   namespace: environments
   name: environment-writer
+{{- if $targets }}
 rules:
   {{- range $group, $resources := dict
     "resourcemanager" (list "projects")
@@ -41,14 +43,24 @@ rules:
     resources: {{ $resources | toJson }}
     verbs: ["create", "get"]
   {{- end }}
+{{- else }}
+rules: []
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   namespace: environments
   name: child-installer
+{{- if $targets }}
 rules:
   - apiGroups: ["container.cnrm.cloud.google.com"]
     resources: ["containerclusters"]
-    resourceNames: ["dev-primary"]
+    resourceNames:
+      {{- range $target := $targets }}
+      - {{ $target.cluster | quote }}
+      {{- end }}
     verbs: ["get"]
+{{- else }}
+rules: []
+{{- end }}

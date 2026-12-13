@@ -1,4 +1,4 @@
-"""Render the approved development environment as ordered Config Connector batches."""
+"""Render one approved workload environment as ordered Config Connector batches."""
 
 import argparse
 import datetime as dt
@@ -10,9 +10,14 @@ from pathlib import Path
 import re
 
 HERE = Path(__file__).resolve().parent
-PIN = "a4bdf81f3d65efe01295847f1de5834f6845dc92"
-ORDER_HASH = "571dbc6d2107ae5e34f273ab4cb5f38b2c21b5a2160f4bd331010a895cc1e604"
+PIN = "0e32864c31679ce1bf2705de9f16ec15c5934591"
+ORDER_HASH = "0ab14565a6a5b0523c893afb9cf52f1d434d6fb2d3dbaa1f678c69ada8943944"
 NS = "environments"
+TARGETS = {"development": "dev", "staging": "staging"}
+MANAGEMENT_RANGES = ("10.240.0.0/24", "10.241.0.0/19", "10.242.0.0/22", "172.30.255.240/28")
+PRIVATE_RANGES = tuple(
+    map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+)
 ANNOTATION = "cnrm.cloud.google.com/"
 GROUPS = {
     "Project": "resourcemanager",
@@ -50,9 +55,16 @@ def load(path):
     return json.loads(Path(path).read_text(), object_pairs_hook=distinct)
 
 
+def environment(cfg):
+    # Existing development settings predate the environment field.
+    name = cfg.get("environment", "development")
+    check(name in TARGETS, "unsupported environment")
+    return name
+
+
 def validate(cfg, now=None, active=True):
     check(
-        set(cfg) - {"reserveOrdersOnly"}
+        set(cfg) - {"reserveOrdersOnly", "environment"}
         == {
             "enabled",
             "billingAccount",
@@ -79,6 +91,8 @@ def validate(cfg, now=None, active=True):
     )
     reserve = cfg.get("reserveOrdersOnly", False)
     check(isinstance(reserve, bool), "reserveOrdersOnly must be a boolean")
+    check(not reserve or environment(cfg) == "development", "reservation is development only")
+    check(all(len(p) <= 30 for p in project_ids(cfg)), "project ID exceeds 30 characters")
     check(not reserve or not cfg["groups"], "reserved project cannot grant team access")
     if cfg["groups"]:
         check(
@@ -103,18 +117,31 @@ def approved(env, raw_domain):
         env["domainRevision"] == PIN and hashlib.sha256(raw_domain).hexdigest() == ORDER_HASH,
         "domain declaration differs from approved registration",
     )
-    check(env["enabled"] is True, "environment disabled in Git")
-    check(
-        env["environment"] == "development" and env["cluster"] == "dev-primary", "unapproved target"
+    check(env["enabled"] is True and env["bootstrap"] is True, "bootstrap disabled in Git")
+    name = env["environment"]
+    check(name in TARGETS and env["cluster"] == TARGETS[name] + "-primary", "unapproved target")
+    # Accept only the reviewed, pinned registration format. No YAML library in the Jobs.
+    match = re.fullmatch(
+        rb"name: orders\nownerGroup: orders-engineering\nenvironments: \[([a-z, ]+)\]\n?",
+        raw_domain,
     )
+    check(match and name in match[1].decode().split(", "), "Orders not approved for environment")
     check(env["region"] == "us-central1" and env["zone"] == "us-central1-a", "unapproved location")
     check(set(env["ranges"]) == {"master", "pods", "services", "nodes"}, "incomplete network")
-    ranges = [ipaddress.IPv4Network(x) for x in env["ranges"].values()]
-    for i, net in enumerate(ranges):
+    reserved = [ipaddress.IPv4Network(x) for x in MANAGEMENT_RANGES]
+    for other, slug in TARGETS.items():
+        if other != name:
+            peer = load(HERE / (slug + ".json"))
+            reserved.extend(ipaddress.IPv4Network(x) for x in peer["ranges"].values())
+    for key, cidr in env["ranges"].items():
+        net = ipaddress.IPv4Network(cidr)
         check(
-            net.is_private and all(not net.overlaps(other) for other in ranges[:i]),
+            any(net.subnet_of(block) for block in PRIVATE_RANGES)
+            and all(not net.overlaps(other) for other in reserved),
             "network ranges must be private and disjoint",
         )
+        check(key != "master" or net.prefixlen == 28, "expected a /28 control plane range")
+        reserved.append(net)
 
 
 def resource(kind, name, spec=None, project=None, annotations=None):
@@ -139,7 +166,7 @@ def resource(kind, name, spec=None, project=None, annotations=None):
 
 
 def project_ids(cfg):
-    prefix = cfg["projectPrefix"] + "-dev-"
+    prefix = cfg["projectPrefix"] + "-" + TARGETS[environment(cfg)] + "-"
     return prefix + "platform", prefix + "orders"
 
 
@@ -149,14 +176,15 @@ def child_values(cfg):
     if cfg["groups"]:
         registration["groupEmail"] = cfg["groups"]["orders-engineering"]
     return {
-        "environment": "development",
+        "environment": environment(cfg),
         "platformProjectId": host,
         "approvedDomains": [registration],
     }
 
 
-def batches(cfg, env, installer_email, management_project):
+def validate_bootstrap(cfg, env, installer_email, management_project):
     validate(cfg)
+    check(environment(cfg) == env["environment"], "settings target mismatch")
     approved(env, (HERE / "orders.yaml").read_bytes())
     host, orders = project_ids(cfg)
     check(
@@ -164,6 +192,12 @@ def batches(cfg, env, installer_email, management_project):
         and installer_email == f"pf-child-installer@{management_project}.iam.gserviceaccount.com",
         "invalid management or installer identity",
     )
+
+
+def batches(cfg, env, installer_email, management_project):
+    validate_bootstrap(cfg, env, installer_email, management_project)
+    host, orders = project_ids(cfg)
+    slug = TARGETS[environment(cfg)]
     region, zone, ranges = env["region"], env["zone"], env["ranges"]
     reserve = cfg.get("reserveOrdersOnly", False)
     ids = [host, orders]
@@ -202,7 +236,11 @@ def batches(cfg, env, installer_email, management_project):
                     "name": p,
                     "resourceID": p,
                     "folderRef": {"external": cfg["folderId"]},
-                    **({"billingAccountRef": {"external": cfg["billingAccount"]}} if p in billed else {}),
+                    **(
+                        {"billingAccountRef": {"external": cfg["billingAccount"]}}
+                        if p in billed
+                        else {}
+                    ),
                 },
                 annotations={ANNOTATION + "auto-create-network": "false"},
             )
@@ -221,11 +259,12 @@ def batches(cfg, env, installer_email, management_project):
     ]
     yield (
         "apis",
-        services(host, shared + ["container", "servicenetworking"]) + ([] if reserve else services(orders, shared)),
+        services(host, shared + ["container", "servicenetworking"])
+        + ([] if reserve else services(orders, shared)),
     )
-    yield "shared-vpc-host", [host_object("ComputeSharedVPCHostProject", "dev-host", None)]
-    network = {"name": "dev-vpc"}
-    node = "gke-dev-nodes"
+    yield "shared-vpc-host", [host_object("ComputeSharedVPCHostProject", f"{slug}-host", None)]
+    network = {"name": f"{slug}-vpc"}
+    node = f"gke-{slug}-nodes"
     yield (
         "infrastructure",
         [
@@ -237,32 +276,36 @@ def batches(cfg, env, installer_email, management_project):
             host_object(
                 "IAMServiceAccount",
                 node,
-                {"resourceID": node, "displayName": "Development GKE nodes"},
+                {"resourceID": node, "displayName": environment(cfg).capitalize() + " GKE nodes"},
             ),
         ]
-        + ([] if reserve else [
-            host_object(
-                "ComputeSharedVPCServiceProject",
-                "dev-orders",
-                {"projectRef": {"name": orders}, "deletionPolicy": "ABANDON"},
-            ),
-        ]),
+        + (
+            []
+            if reserve
+            else [
+                host_object(
+                    "ComputeSharedVPCServiceProject",
+                    f"{slug}-orders",
+                    {"projectRef": {"name": orders}, "deletionPolicy": "ABANDON"},
+                ),
+            ]
+        ),
     )
     node_email = f"{node}@{host}.iam.gserviceaccount.com"
     access = [
         grant(
             host,
-            "dev-node-runtime",
+            f"{slug}-node-runtime",
             "serviceAccount:" + node_email,
             "container.defaultNodeServiceAccount",
         ),
-        grant(host, "dev-node-pull", "serviceAccount:" + node_email, "artifactregistry.reader"),
+        grant(host, f"{slug}-node-pull", "serviceAccount:" + node_email, "artifactregistry.reader"),
     ]
     if cfg["groups"]:
         group = "group:" + cfg["groups"]["orders-engineering"]
         access += [
-            grant(host, "dev-group-discovery", group, "container.clusterViewer"),
-            grant(orders, "dev-group-metrics", group, "monitoring.viewer"),
+            grant(host, f"{slug}-group-discovery", group, "container.clusterViewer"),
+            grant(orders, f"{slug}-group-metrics", group, "monitoring.viewer"),
         ]
     yield (
         "network",
@@ -270,7 +313,7 @@ def batches(cfg, env, installer_email, management_project):
         + [
             host_object(
                 "ComputeSubnetwork",
-                "dev-subnet",
+                f"{slug}-subnet",
                 {
                     "networkRef": network,
                     "region": region,
@@ -282,10 +325,12 @@ def batches(cfg, env, installer_email, management_project):
                     ],
                 },
             ),
-            host_object("ComputeRouter", "dev-router", {"networkRef": network, "region": region}),
+            host_object(
+                "ComputeRouter", f"{slug}-router", {"networkRef": network, "region": region}
+            ),
             host_object(
                 "ComputeFirewall",
-                "dev-health",
+                f"{slug}-health",
                 {
                     "networkRef": network,
                     "direction": "INGRESS",
@@ -301,10 +346,10 @@ def batches(cfg, env, installer_email, management_project):
         [
             host_object(
                 "ComputeRouterNAT",
-                "dev-nat",
+                f"{slug}-nat",
                 {
                     "region": region,
-                    "routerRef": {"name": "dev-router"},
+                    "routerRef": {"name": f"{slug}-router"},
                     "natIpAllocateOption": "AUTO_ONLY",
                     "sourceSubnetworkIpRangesToNat": "ALL_SUBNETWORKS_ALL_IP_RANGES",
                     "logConfig": {"enable": True, "filter": "ERRORS_ONLY"},
@@ -324,7 +369,7 @@ def batches(cfg, env, installer_email, management_project):
         "initialNodeCount": 1,
         "nodeConfig": node_config,
         "networkRef": network,
-        "subnetworkRef": {"name": "dev-subnet"},
+        "subnetworkRef": {"name": f"{slug}-subnet"},
         "networkingMode": "VPC_NATIVE",
         "ipAllocationPolicy": {
             "clusterSecondaryRangeName": "pods",
@@ -364,7 +409,7 @@ def batches(cfg, env, installer_email, management_project):
         [
             host_object(
                 "ContainerNodePool",
-                "dev-primary-pool",
+                env["cluster"] + "-pool",
                 {
                     "clusterRef": {"name": env["cluster"]},
                     "location": region,
@@ -387,7 +432,7 @@ def batches(cfg, env, installer_email, management_project):
         [
             grant(
                 host,
-                "dev-installer-" + suffix,
+                f"{slug}-installer-" + suffix,
                 "serviceAccount:" + installer_email,
                 "container.admin",
                 {
@@ -407,19 +452,19 @@ if __name__ == "__main__":
     args = cli.parse_args()
     settings = load(args.settings)
     validate(settings)
+    target = load(args.environment)
+    check(environment(settings) == target["environment"], "settings target mismatch")
     if args.action == "render":
         mgmt = os.environ["MANAGEMENT_PROJECT"]
         print(
             json.dumps(
                 [
                     obj
-                    for _, group in batches(
-                        settings, load(args.environment), os.environ["INSTALLER_EMAIL"], mgmt
-                    )
+                    for _, group in batches(settings, target, os.environ["INSTALLER_EMAIL"], mgmt)
                     for obj in group
                 ],
                 indent=2,
             )
         )
     else:
-        print("Private development settings valid.")
+        print(f"Private {environment(settings)} settings valid.")

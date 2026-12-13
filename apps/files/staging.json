@@ -1,0 +1,15 @@
+{
+  "enabled": false,
+  "bootstrap": false,
+  "environment": "staging",
+  "cluster": "staging-primary",
+  "region": "us-central1",
+  "zone": "us-central1-a",
+  "ranges": {
+    "nodes": "10.130.0.0/24",
+    "pods": "10.131.0.0/19",
+    "services": "10.132.0.0/22",
+    "master": "172.29.255.240/28"
+  },
+  "domainRevision": "0e32864c31679ce1bf2705de9f16ec15c5934591"
+}

@@ -1,0 +1,218 @@
+"""Cross-environment checks use only local chart copies and synthetic settings."""
+
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+from test_handoff import INSTALLER, PROJECT, ROOT, child, env, plan, resources, runner, settings
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def stage():
+    return dict(settings(), environment="staging")
+
+
+class Environments(unittest.TestCase):
+    def test_existing_development_requests(self):
+        # Pre-staging ordered requests, including each input to the writer's request hash.
+        cases = [
+            ({}, "09533b9e4f7f23dbbd2be5f3ea13b89802140230152d5880908165812f9bff62"),
+            (
+                {"reserveOrdersOnly": True},
+                "8905d90dcd40d6fadcaf43b975c04bc19d76a85694156f7f7cc3cceaf54a6c54",
+            ),
+            (
+                {"groups": {"orders-engineering": "orders@example.org"}},
+                "8eabbd3cc45702cc7268873e9df306f9d0c53a7ac99fe9146645fb463c593f49",
+            ),
+        ]
+        cfg = dict(settings(), installerExpiresAt="2030-01-01T04:00:00Z")
+        self.assertEqual(
+            digest(child.root(cfg, "abc")),
+            "2adffb816951c2393330f247480b4a25a300461d2c860dadc33d65ba32302e21",
+        )
+        now = datetime(2030, 1, 1, tzinfo=timezone.utc)
+        validate = plan.validate
+        with patch.object(plan, "validate", lambda cfg: validate(cfg, now=now)):
+            for changes, expected in cases:
+                rows = list(plan.batches(dict(cfg, **changes), env(), INSTALLER, PROJECT))
+                self.assertEqual(digest(rows), expected)
+
+    def test_staging_is_separate(self):
+        cfg = stage()
+        dev = resources(dict(cfg, environment="development"))
+        docs = resources(cfg, env("staging"))
+        self.assertEqual(len(docs), 33)
+
+        def ids(rows):
+            return {(obj["kind"], obj["metadata"]["name"]) for obj in rows}
+
+        self.assertFalse(ids(dev) & ids(docs))
+        self.assertNotIn("-dev-", json.dumps(docs))
+        host, orders = plan.project_ids(cfg)
+        self.assertEqual((host, orders), ("example-staging-platform", "example-staging-orders"))
+        for kind in (
+            "ContainerCluster",
+            "ComputeNetwork",
+            "ComputeSharedVPCHostProject",
+            "ComputeSharedVPCServiceProject",
+            "ContainerNodePool",
+        ):
+            (obj,) = [doc for doc in docs if doc["kind"] == kind]
+            self.assertEqual(
+                obj["metadata"]["annotations"]["cnrm.cloud.google.com/project-id"], host
+            )
+            if kind == "ComputeSharedVPCServiceProject":
+                self.assertEqual(obj["spec"]["projectRef"]["name"], orders)
+            if kind == "ContainerCluster":
+                self.assertEqual(obj["metadata"]["name"], "staging-primary")
+                self.assertEqual(obj["spec"]["networkRef"]["name"], "staging-vpc")
+                self.assertNotIn("authenticatorGroupsConfig", obj["spec"])
+        self.assertEqual(docs[-1]["spec"]["resourceRef"]["name"], host)
+        self.assertEqual(docs[-1]["spec"]["member"], "serviceAccount:" + INSTALLER)
+        self.assertIn(cfg["installerExpiresAt"], docs[-1]["spec"]["condition"]["expression"])
+        source = child.root(cfg, "stage-cluster")["spec"]["source"]
+        self.assertEqual(source["path"], "fleet/dev")
+        self.assertEqual(
+            source["helm"],
+            {
+                "valueFiles": ["values-staging.yaml"],
+                "valuesObject": {
+                    "environment": "staging",
+                    "platformProjectId": host,
+                    "approvedDomains": [{"name": "orders", "projectId": orders, "ready": True}],
+                },
+            },
+        )
+        cfg["groups"] = {"orders-engineering": "orders@example.org"}
+        with_group = resources(cfg, env("staging"))
+        self.assertEqual(len(with_group), 35)
+        self.assertEqual(
+            plan.child_values(cfg)["approvedDomains"][0]["groupEmail"], "orders@example.org"
+        )
+        (cluster,) = [d for d in with_group if d["kind"] == "ContainerCluster"]
+        self.assertEqual(
+            cluster["spec"]["authenticatorGroupsConfig"]["securityGroup"],
+            "gke-security-groups@example.org",
+        )
+
+    def test_reject_wrong_target_or_network(self):
+        target = env("staging")
+        for cfg in (
+            settings(),
+            dict(stage(), environment="production"),
+            dict(stage(), reserveOrdersOnly=True),
+            dict(stage(), projectPrefix="a" * 14),
+        ):
+            with self.assertRaises(ValueError):
+                resources(cfg, target)
+        plan.validate(dict(stage(), projectPrefix="a" * 13))
+        for change in (
+            {"environment": "production"},
+            {"bootstrap": False},
+            {"enabled": False},
+            {"cluster": "dev-primary"},
+            {"cluster": "pf-management"},
+        ):
+            with self.assertRaises(ValueError):
+                resources(stage(), dict(target, **change))
+        for overlap in (
+            env()["ranges"]["pods"],
+            "10.240.0.0/24",
+            "172.30.255.240/28",
+            "127.0.0.0/24",
+        ):
+            with self.assertRaisesRegex(ValueError, "disjoint"):
+                resources(stage(), dict(target, ranges=dict(target["ranges"], nodes=overlap)))
+        denied = b"name: orders\nownerGroup: orders-engineering\nenvironments: [development]\n"
+        with patch.object(plan, "ORDER_HASH", hashlib.sha256(denied).hexdigest()):
+            with self.assertRaisesRegex(ValueError, "Orders not approved"):
+                plan.approved(target, denied)
+
+    def test_secret_and_job_binding(self):
+        with patch.dict(os.environ, TARGET_ENVIRONMENT="staging"):
+            with patch.object(runner, "load", side_effect=[stage(), env("staging")]):
+                cfg, target = runner.settings()
+                self.assertEqual(cfg["environment"], target["environment"])
+            for mismatch in ([settings(), env("staging")], [stage(), env()]):
+                with (
+                    patch.object(runner, "load", side_effect=mismatch),
+                    self.assertRaises(ValueError),
+                ):
+                    runner.settings()
+        with patch.dict(os.environ, TARGET_ENVIRONMENT="production"), self.assertRaises(ValueError):
+            runner.settings()
+
+    def test_bootstrap_switches(self):
+        with tempfile.TemporaryDirectory() as path:
+            chart = Path(path) / "apps"
+            shutil.copytree(ROOT / "apps", chart)
+            cmd = [
+                os.environ.get("HELM", "helm"),
+                "template",
+                "management-root",
+                str(chart),
+                "--set",
+                f"managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}",
+            ]
+
+            def write(slug, enabled, bootstrap):
+                (chart / "files" / (slug + ".json")).write_text(
+                    json.dumps(dict(env(slug), enabled=enabled, bootstrap=bootstrap)) + "\n"
+                )
+
+            for targets in ([], ["staging"], ["dev", "staging"]):
+                write("dev", True, "dev" in targets)
+                write("staging", "staging" in targets, "staging" in targets)
+                docs = list(yaml.safe_load_all(subprocess.check_output(cmd)))
+                jobs = [d for d in docs if d["kind"] == "Job"]
+                self.assertEqual(
+                    {j["metadata"]["name"] for j in jobs},
+                    {
+                        f"{job}-{slug}"
+                        for slug in targets
+                        for job in ("environment-writer", "child-installer")
+                    },
+                )
+                for job in jobs:
+                    spec = job["spec"]["template"]["spec"]
+                    (secret,) = [
+                        v["secret"]["secretName"] for v in spec["volumes"] if "secret" in v
+                    ]
+                    (name,) = [
+                        v["value"]
+                        for v in spec["containers"][0]["env"]
+                        if v["name"] == "TARGET_ENVIRONMENT"
+                    ]
+                    staging = job["metadata"]["name"].endswith("-staging")
+                    self.assertEqual(
+                        secret,
+                        "environment-settings-staging" if staging else "environment-settings",
+                    )
+                    self.assertEqual(name, "staging" if staging else "development")
+                (role,) = [
+                    d
+                    for d in docs
+                    if d["kind"] == "Role" and d["metadata"]["name"] == "child-installer"
+                ]
+                if targets:
+                    self.assertEqual(
+                        role["rules"][0]["resourceNames"], [slug + "-primary" for slug in targets]
+                    )
+                else:
+                    self.assertEqual(role["rules"], [])
+            for enabled, bootstrap in ((False, True), (True, "false")):
+                write("staging", enabled, bootstrap)
+                self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)

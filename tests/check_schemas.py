@@ -9,7 +9,7 @@ from urllib.request import urlopen
 import jsonschema
 import yaml
 
-from test_handoff import plan, resources, settings
+from test_handoff import env, plan, resources, settings
 
 UPSTREAM = "https://raw.githubusercontent.com/GoogleCloudPlatform/k8s-config-connector/e054b6f9780990ef3e60aa0cd17be8fa964cfdc0/config/crds/resources/apiextensions.k8s.io_v1_customresourcedefinition_"
 
@@ -51,11 +51,13 @@ if __name__ == "__main__":
     hashes = plan.load(Path(__file__).with_name("schema-sha256.json"))
     with ThreadPoolExecutor(max_workers=4) as pool:
         schemas = dict(pool.map(get_schema, plan.GROUPS))
-    for groups in ({}, {"orders-engineering": "orders@example.org"}):
-        docs = resources(dict(settings(), groups=groups))
-        for doc in docs:
-            schemas[doc["kind"]].validate(doc)
-        print(f"{len(docs)} resources pass {len(schemas)} pinned schemas")
+    for environment, slug in plan.TARGETS.items():
+        for groups in ({}, {"orders-engineering": "orders@example.org"}):
+            cfg = dict(settings(), groups=groups, environment=environment)
+            docs = resources(cfg, env(slug))
+            for doc in docs:
+                schemas[doc["kind"]].validate(doc)
+            print(f"{environment}: {len(docs)} resources pass {len(schemas)} pinned schemas")
     for doc in resources(dict(settings(), reserveOrdersOnly=True)):
         schemas[doc["kind"]].validate(doc)
     if not args.cache:
