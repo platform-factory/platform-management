@@ -235,6 +235,26 @@ class Handoff(unittest.TestCase):
         self.assertNotIn("billingAccount", json.dumps(doc))
         self.assertNotIn("groupEmail", json.dumps(doc))
 
+    def test_endpoint_grant_can_lag_cluster_get(self):
+        unavailable = subprocess.CalledProcessError(1, ["kubectl"])
+        ready = {"conditions": [{"type": "Ready", "status": "True"}]}
+        replies = [unavailable, '{"items":[]}', json.dumps({"items": [{"status": ready}]})]
+        with (
+            patch.object(child, "kubectl", side_effect=replies) as read,
+            patch.object(child.time, "sleep") as sleep,
+        ):
+            child.wait_for_nodes()
+        self.assertEqual(read.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        for call in read.call_args_list:
+            self.assertEqual(call.args, ("get", "nodes", "-o", "json"))
+        with (
+            patch.object(child, "kubectl", side_effect=unavailable),
+            patch.object(child.time, "monotonic", side_effect=[100, 251]),
+            self.assertRaisesRegex(RuntimeError, "child API unavailable"),
+        ):
+            child.wait_for_nodes()
+
     def test_installer_rejects_another_owner(self):
         nodes = json.dumps(
             {"items": [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}

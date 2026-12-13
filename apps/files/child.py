@@ -165,15 +165,28 @@ def kubectl(*args, doc=None):
     )
 
 
+def wait_for_nodes():
+    """The cluster GET can work before DNS endpoint access has propagated."""
+    deadline = time.monotonic() + 150
+    while True:
+        try:
+            nodes = json.loads(kubectl("get", "nodes", "-o", "json"))["items"]
+        except subprocess.CalledProcessError:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("child API unavailable after waiting for installer access") from None
+        else:
+            if any(
+                c["type"] == "Ready" and c["status"] == "True"
+                for n in nodes
+                for c in n["status"].get("conditions", [])
+            ):
+                return
+            check(time.monotonic() < deadline, "no Ready node")
+        time.sleep(10)
+
+
 def install(cfg, cluster_id):
-    nodes = json.loads(kubectl("get", "nodes", "-o", "json"))["items"]
-    check(
-        any(
-            any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"])
-            for n in nodes
-        ),
-        "no Ready node",
-    )
+    wait_for_nodes()
     ns = kubectl("get", "ns", "argocd", "--ignore-not-found", "-o", "json")
     if ns:
         check(
