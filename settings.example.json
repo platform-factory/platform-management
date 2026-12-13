@@ -1,0 +1,8 @@
+{
+  "enabled": false,
+  "projectPrefix": "example",
+  "billingAccount": "000000-000000-000000",
+  "folderId": "123456789",
+  "groups": {},
+  "installerExpiresAt": "2000-01-01T00:00:00Z"
+}

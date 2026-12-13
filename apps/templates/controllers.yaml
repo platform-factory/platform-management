@@ -1,0 +1,26 @@
+{{- $project := required "managementProject required" .Values.managementProject -}}
+{{- if not (regexMatch "^[a-z][a-z0-9-]{4,28}[a-z0-9]$" $project) }}{{ fail "invalid managementProject" }}{{ end -}}
+{{- if ne .Values.kccEmail (printf "pf-management-kcc@%s.iam.gserviceaccount.com" $project) }}{{ fail "invalid kccEmail" }}{{ end -}}
+{{- if ne .Values.installerEmail (printf "pf-child-installer@%s.iam.gserviceaccount.com" $project) }}{{ fail "invalid installerEmail" }}{{ end -}}
+apiVersion: core.cnrm.cloud.google.com/v1beta1
+kind: ConfigConnector
+metadata:
+  name: configconnector.core.cnrm.cloud.google.com
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true,Prune=false,Delete=false
+spec:
+  mode: namespaced
+  stateIntoSpec: Absent
+---
+apiVersion: core.cnrm.cloud.google.com/v1beta1
+kind: ConfigConnectorContext
+metadata:
+  name: configconnectorcontext.core.cnrm.cloud.google.com
+  namespace: environments
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true,Prune=false,Delete=false
+spec:
+  googleServiceAccount: {{ .Values.kccEmail | quote }}
+  stateIntoSpec: Absent

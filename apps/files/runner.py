@@ -1,0 +1,118 @@
+"""Apply only new, platform-owned KCC objects. KCC reconciles the cloud resources."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import ssl
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from plan import HERE, NS, batches, check, load
+
+SA = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+FINGERPRINT = "platform.thecloudgeek.io/request-sha256"
+
+
+def settings():
+    return load("/settings/settings.json"), load(HERE / "dev.json")
+
+
+def call(obj, create=False):
+    kind = obj["kind"].lower() + "s"
+    url = f"https://kubernetes.default.svc/apis/{obj['apiVersion']}/namespaces/{NS}/{kind}"
+    payload = json.dumps(obj).encode() if create else None
+    if not create:
+        url += "/" + obj["metadata"]["name"]
+    req = Request(
+        url,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + (SA / "token").read_text().strip(),
+        },
+    )
+    try:
+        with urlopen(
+            req, context=ssl.create_default_context(cafile=str(SA / "ca.crt")), timeout=25
+        ) as resp:
+            return json.load(resp)
+    except HTTPError as exc:
+        if exc.code == 404 and not create:
+            return None
+        raise RuntimeError(
+            f"Kubernetes API returned {exc.code} for {kind}/{obj['metadata']['name']}"
+        ) from None
+
+
+def ready(obj):
+    status = obj.get("status", {})
+    return (
+        not obj["metadata"].get("deletionTimestamp")
+        and status.get("observedGeneration") == obj["metadata"].get("generation", 1)
+        and any(
+            c.get("type") == "Ready" and c.get("status") == "True"
+            for c in status.get("conditions", [])
+        )
+    )
+
+
+def reconcile(rows, deadline, api=call):
+    waiting = {}
+    for row in rows:
+        row = json.loads(json.dumps(row))
+        fp = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+        row["metadata"]["annotations"][FINGERPRINT] = fp
+        key = row["kind"] + "/" + row["metadata"]["name"]
+        seen = api(row)
+        if seen is None:
+            api(row, create=True)
+        else:
+            check(
+                seen["metadata"].get("annotations", {}).get(FINGERPRINT) == fp,
+                f"{key} differs or has another owner. Inspect it before continuing.",
+            )
+        waiting[key] = row
+    while waiting:
+        check(time.monotonic() < deadline, "readiness timeout: " + ",".join(waiting))
+        reasons = {}
+        for key, row in list(waiting.items()):
+            seen = api(row)
+            check(
+                seen is not None and not seen["metadata"].get("deletionTimestamp"),
+                key + " missing or deleting",
+            )
+            check(
+                seen["metadata"].get("annotations", {}).get(FINGERPRINT)
+                == row["metadata"]["annotations"][FINGERPRINT],
+                f"{key} changed during reconciliation",
+            )
+            if ready(seen):
+                del waiting[key]
+            else:
+                reasons[key] = next(
+                    (
+                        c.get("reason", "Waiting")
+                        for c in seen.get("status", {}).get("conditions", [])
+                        if c.get("type") == "Ready"
+                    ),
+                    "Waiting",
+                )
+        if waiting:
+            print("Waiting", reasons)
+            time.sleep(15)
+
+
+def main():
+    cfg, env = settings()
+    steps = list(batches(cfg, env, os.environ["INSTALLER_EMAIL"], os.environ["MANAGEMENT_PROJECT"]))
+    deadline = time.monotonic() + 3300
+    for name, rows in steps:
+        print(f"{name}: {len(rows)} resources")
+        reconcile(rows, deadline)
+    print("Environment and installer grant ready.")
+
+
+if __name__ == "__main__":
+    main()

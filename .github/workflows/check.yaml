@@ -1,0 +1,29 @@
+name: Check the management handoff
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Install test dependencies and verify Helm
+        run: |
+          set -euo pipefail
+          python3 -m pip install 'PyYAML==6.0.3' 'jsonschema==4.25.1'
+          curl -fsSL --retry 3 https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz -o "$RUNNER_TEMP/helm.tgz"
+          echo "759c656fbd9c11e6a47784ecbeac6ad1eb16a9e76d202e51163ab78504848862  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/helm.tgz" linux-amd64/helm
+          echo "HELM=$RUNNER_TEMP/linux-amd64/helm" >> "$GITHUB_ENV"
+      - name: Test inactive and active configurations
+        run: |
+          python3 -m unittest discover -s tests -v
+          python3 tests/check_schemas.py
+          bash -n scripts/install-settings.sh

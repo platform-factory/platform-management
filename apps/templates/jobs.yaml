@@ -1,0 +1,86 @@
+{{- $dev := .Files.Get "files/dev.json" | mustFromJson -}}
+{{- if not (kindIs "bool" $dev.enabled) }}{{ fail "enabled must be a boolean" }}{{ end -}}
+{{- if $dev.enabled }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: environment-plan
+  namespace: environments
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+data:
+  {{- range $file := list "dev.json" "orders.yaml" "plan.py" "runner.py" "child.py" }}
+  {{ $file }}: |
+{{ required (printf "%s missing" $file) ($.Files.Get (printf "files/%s" $file)) | indent 4 }}
+  {{- end }}
+{{- range $job := list "environment-writer" "child-installer" }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $job }}-dev
+  namespace: environments
+  annotations:
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    argocd.argoproj.io/sync-wave: {{ ternary "4" "5" (eq $job "environment-writer") | quote }}
+spec:
+  activeDeadlineSeconds: {{ ternary 3600 1500 (eq $job "environment-writer") }}
+  backoffLimit: 1
+  template:
+    spec:
+      serviceAccountName: {{ $job }}
+      restartPolicy: Never
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: bootstrap
+          image: docker.io/library/python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+          command: ["python3", "-Bu", "/app/{{ ternary "runner.py" "child.py" (eq $job "environment-writer") }}"]
+          env:
+            - name: HOME
+              value: /tmp
+            - name: MANAGEMENT_PROJECT
+              value: {{ $.Values.managementProject | quote }}
+            - name: INSTALLER_EMAIL
+              value: {{ $.Values.installerEmail | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 96Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: app
+              mountPath: /app
+              readOnly: true
+            - name: settings
+              mountPath: /settings
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: app
+          configMap:
+            name: environment-plan
+        - name: settings
+          secret:
+            secretName: environment-settings
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+{{- end }}
+{{- end }}

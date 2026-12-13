@@ -1,0 +1,259 @@
+"""Install one local Argo CD and hand off the child cluster to its own Git root."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import runner
+from plan import approved, check, child_values, project_ids, resource, validate
+
+ARTIFACTS = {
+    "kubectl": (
+        "https://dl.k8s.io/release/v1.35.2/bin/linux/amd64/kubectl",
+        "924eb50779153f20cb668117d141440b95df2f325a64452d78dff9469145e277",
+    ),
+    "helm.tgz": (
+        "https://get.helm.sh/helm-v3.19.4-linux-amd64.tar.gz",
+        "759c656fbd9c11e6a47784ecbeac6ad1eb16a9e76d202e51163ab78504848862",
+    ),
+    "argo.tgz": (
+        "https://github.com/argoproj/argo-helm/releases/download/argo-cd-10.2.2/argo-cd-10.2.2.tgz",
+        "4ee0aa7e01697f230c6e946fd5757f61503287db9af2d2d6bb975874ff6393b4",
+    ),
+}
+BOUND = "platform.thecloudgeek.io/cluster-id"
+HEALTH = """local h = {status = "Progressing", message = "Waiting for child"}
+if obj.status ~= nil and obj.status.health ~= nil then
+  h.status = obj.status.health.status or "Progressing"
+  h.message = obj.status.health.message or ""
+end
+return h"""
+INSTALL_VALUES = {
+    "dex": {"enabled": False},
+    "configs": {
+        "cm": {
+            "admin.enabled": "false",
+            "resource.customizations.health.argoproj.io_Application": HEALTH,
+        }
+    },
+}
+ROOT_NAME = "workload-root"
+
+
+def tools():
+    for name, (url, digest) in ARTIFACTS.items():
+        with urlopen(url, timeout=90) as r, open(name, "wb") as dest:
+            shutil.copyfileobj(r, dest)
+        with open(name, "rb") as f:
+            check(
+                hashlib.file_digest(f, "sha256").hexdigest() == digest,
+                f"unexpected digest for {name}",
+            )
+    with tarfile.open("helm.tgz") as archive, open("helm", "wb") as dest:
+        shutil.copyfileobj(archive.extractfile("linux-amd64/helm"), dest)
+    for item in ("helm", "kubectl"):
+        Path(item).chmod(0o700)
+
+
+def root(cfg, cluster_id):
+    return {
+        "apiVersion": "argoproj.io/v1alpha1",
+        "kind": "Application",
+        "metadata": {"name": ROOT_NAME, "namespace": "argocd", "annotations": {BOUND: cluster_id}},
+        "spec": {
+            "project": "default",
+            "source": {
+                "repoURL": "https://github.com/platform-factory/platform-config.git",
+                "targetRevision": "main",
+                "path": "fleet/dev",
+                "helm": {"valuesObject": child_values(cfg)},
+            },
+            "destination": {"server": "https://kubernetes.default.svc", "namespace": "argocd"},
+            "syncPolicy": {
+                "automated": {"selfHeal": True, "prune": False},
+                "retry": {
+                    "limit": 6,
+                    "backoff": {"duration": "10s", "maxDuration": "2m", "factor": 2},
+                },
+            },
+        },
+    }
+
+
+def verify(cfg, env, obj, live):
+    host, _ = project_ids(cfg)
+    check(
+        obj
+        and runner.ready(obj)
+        and obj["metadata"]["annotations"]["cnrm.cloud.google.com/project-id"] == host,
+        "unexpected cluster owner",
+    )
+    check(
+        live["name"] == env["cluster"]
+        and live["location"] == env["region"]
+        and live["id"]
+        and live["status"] == "RUNNING",
+        "unexpected cluster identity or status",
+    )
+    control = live["controlPlaneEndpointsConfig"]
+    endpoint = control["dnsEndpointConfig"]["endpoint"]
+    check(
+        endpoint
+        and endpoint.endswith(".gke.goog")
+        and all(c.isalnum() or c in ".-" for c in endpoint),
+        "unexpected DNS endpoint",
+    )
+    check(not control.get("ipEndpointsConfig", {}).get("enabled", False), "unexpected IP endpoint")
+    observed = obj["status"]["observedState"]["controlPlaneEndpointsConfig"]["dnsEndpointConfig"][
+        "endpoint"
+    ]
+    check(observed == endpoint, "Config Connector endpoint differs from GKE")
+    return endpoint
+
+
+def connect(cfg, env):
+    cluster = env["cluster"]
+    obj = runner.call(resource("ContainerCluster", cluster))
+    host, _ = project_ids(cfg)
+    token_url = (
+        "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+    )
+    cluster_url = f"https://container.googleapis.com/v1/projects/{host}/locations/{env['region']}/clusters/{cluster}"
+    for n in range(31):
+        try:
+            with urlopen(
+                Request(token_url, headers={"Metadata-Flavor": "Google"}), timeout=12
+            ) as response:
+                token = json.load(response)["access_token"]
+            with urlopen(
+                Request(cluster_url, headers={"Authorization": "Bearer " + token}), timeout=20
+            ) as response:
+                live = json.load(response)
+            break
+        except HTTPError as e:
+            if n == 30 or e.code not in (401, 403, 429, 500, 503):
+                raise
+            time.sleep(5)
+    endpoint = verify(cfg, env, obj, live)
+    kubeconfig = {
+        "apiVersion": "v1",
+        "kind": "Config",
+        "current-context": "target",
+        "contexts": [{"name": "target", "context": {"cluster": "target", "user": "installer"}}],
+        "users": [{"name": "installer", "user": {"token": token}}],
+        "clusters": [{"name": "target", "cluster": {"server": "https://" + endpoint}}],
+    }
+    path = Path.cwd() / "config"
+    path.write_text(json.dumps(kubeconfig))
+    os.environ["KUBECONFIG"] = str(path)
+    return live["id"]
+
+
+def kubectl(*args, doc=None):
+    return subprocess.check_output(
+        ["./kubectl", "--request-timeout=60s", *args],
+        input=json.dumps(doc) if doc is not None else None,
+        text=True,
+    )
+
+
+def install(cfg, cluster_id):
+    nodes = json.loads(kubectl("get", "nodes", "-o", "json"))["items"]
+    check(
+        any(
+            any(c["type"] == "Ready" and c["status"] == "True" for c in n["status"]["conditions"])
+            for n in nodes
+        ),
+        "no Ready node",
+    )
+    ns = kubectl("get", "ns", "argocd", "--ignore-not-found", "-o", "json")
+    if ns:
+        check(
+            json.loads(ns)["metadata"].get("annotations", {}).get(BOUND) == cluster_id,
+            "refusing to adopt an unknown Argo CD installation",
+        )
+    else:
+        kubectl(
+            "create",
+            "-f",
+            "-",
+            doc={
+                "apiVersion": "v1",
+                "kind": "Namespace",
+                "metadata": {"name": "argocd", "annotations": {BOUND: cluster_id}},
+            },
+        )
+    releases = json.loads(
+        subprocess.check_output(["./helm", "list", "-n", "argocd", "--all", "-o", "json"])
+    )
+    check(
+        all(r["name"] == "argo-cd" and r["chart"] == "argo-cd-10.2.2" for r in releases),
+        "unexpected Helm release",
+    )
+    if not releases or releases[0]["status"] != "deployed":
+        Path("values.json").write_text(json.dumps(INSTALL_VALUES))
+        subprocess.run(
+            [
+                "./helm",
+                "upgrade",
+                "--install",
+                "argo-cd",
+                "./argo.tgz",
+                "--namespace",
+                "argocd",
+                "-f",
+                "values.json",
+                "--wait",
+                "--timeout",
+                "12m",
+            ],
+            check=True,
+        )
+    current = kubectl(
+        "-n", "argocd", "get", "application", ROOT_NAME, "-o", "json", "--ignore-not-found"
+    )
+    if current:
+        check(
+            json.loads(current)["metadata"].get("annotations", {}).get(BOUND) == cluster_id,
+            "refusing to replace an unknown root",
+        )
+    kubectl(
+        "apply",
+        "--server-side",
+        "--field-manager=child-installer",
+        "-f",
+        "-",
+        doc=root(cfg, cluster_id),
+    )
+    for _ in range(60):
+        app = json.loads(kubectl("-n", "argocd", "get", "application", ROOT_NAME, "-o", "json"))
+        status = app.get("status", {})
+        sync = status.get("sync", {})
+        if sync.get("status") == "Synced" and status.get("health", {}).get("status") == "Healthy":
+            print("Child root synced at revision", sync["revision"])
+            return
+        time.sleep(8)
+    raise RuntimeError("child root did not reach Synced and Healthy")
+
+
+def main():
+    cfg, env = runner.settings()
+    validate(cfg)
+    approved(env, (runner.HERE / "orders.yaml").read_bytes())
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory() as path:
+        os.chdir(path)
+        tools()
+        install(cfg, connect(cfg, env))
+
+
+if __name__ == "__main__":
+    main()

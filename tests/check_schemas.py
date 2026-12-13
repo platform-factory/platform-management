@@ -1,0 +1,68 @@
+"""Validate rendered KCC resources against verified upstream CRDs without applying them."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+from pathlib import Path
+from urllib.request import urlopen
+
+import jsonschema
+import yaml
+
+from test_handoff import plan, resources, settings
+
+UPSTREAM = "https://raw.githubusercontent.com/GoogleCloudPlatform/k8s-config-connector/e054b6f9780990ef3e60aa0cd17be8fa964cfdc0/config/crds/resources/apiextensions.k8s.io_v1_customresourcedefinition_"
+
+
+def strict(schema):
+    if not isinstance(schema, dict):
+        return
+    if schema.get("properties"):
+        schema.setdefault("additionalProperties", False)
+        for field in schema["properties"].values():
+            strict(field)
+    if "items" in schema:
+        strict(schema["items"])
+
+
+def get_schema(kind):
+    plural = kind.lower() + "s"
+    filename = plural + ".yaml"
+    url = UPSTREAM + plural + "." + plan.GROUPS[kind] + ".cnrm.cloud.google.com.yaml"
+    data = (args.cache / filename).read_bytes() if args.cache else urlopen(url, timeout=20).read()
+    plan.check(hashlib.sha256(data).hexdigest() == hashes[filename], "incorrect hash for " + kind)
+    obj = yaml.safe_load(data)["spec"]
+    plan.check(
+        obj["names"]["plural"] == plural and obj["scope"] == "Namespaced",
+        "unexpected scope or resource name",
+    )
+    version = next(v for v in obj["versions"] if v["name"] == "v1beta1" and v["served"])
+    schema = version["schema"]["openAPIV3Schema"]
+    strict(schema)
+    return kind, jsonschema.Draft7Validator(schema)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--cache", type=Path, help="directory holding CRD files named in schema-sha256.json"
+    )
+    args = parser.parse_args()
+    hashes = plan.load(Path(__file__).with_name("schema-sha256.json"))
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        schemas = dict(pool.map(get_schema, plan.GROUPS))
+    for groups in ({}, {"orders-engineering": "orders@example.org"}):
+        docs = resources(dict(settings(), groups=groups))
+        for doc in docs:
+            schemas[doc["kind"]].validate(doc)
+        print(f"{len(docs)} resources pass {len(schemas)} pinned schemas")
+    if not args.cache:
+        url = (
+            "https://raw.githubusercontent.com/platform-factory/platform-domains/"
+            + plan.PIN
+            + "/domains/orders/domain.yaml"
+        )
+        plan.check(
+            urlopen(url, timeout=20).read() == (plan.HERE / "orders.yaml").read_bytes(),
+            "domain pin mismatch",
+        )

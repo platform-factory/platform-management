@@ -1,0 +1,5 @@
+{{- $operator := .Files.Get "files/operator.yaml" -}}
+{{- if ne (sha256sum $operator) "674ea70d8d191fb0998df277f0c14fb9c7a3347b900bf6191aa7b02fc6a6a443" -}}
+{{- fail "unexpected Config Connector operator hash" -}}
+{{- end -}}
+{{ $operator }}

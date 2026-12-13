@@ -1,0 +1,5 @@
+apiVersion: v2
+name: management-root
+version: 0.1.0
+description: Config Connector and the environment handoff for Platform Factory
+type: application

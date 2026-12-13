@@ -1,0 +1,54 @@
+{{- range $name := list "environment-writer" "child-installer" }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: environments
+  {{- if eq $name "child-installer" }}
+  annotations:
+    iam.gke.io/gcp-service-account: {{ $.Values.installerEmail | quote }}
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: environments
+  name: {{ $name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: environments
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: environments
+  name: environment-writer
+rules:
+  {{- range $group, $resources := dict
+    "resourcemanager" (list "projects")
+    "serviceusage" (list "services")
+    "iam" (list "iamserviceaccounts" "iampolicymembers")
+    "compute" (list "computenetworks" "computesubnetworks" "computefirewalls" "computerouters" "computerouternats" "computesharedvpchostprojects" "computesharedvpcserviceprojects")
+    "container" (list "containerclusters" "containernodepools") }}
+  - apiGroups: ["{{ $group }}.cnrm.cloud.google.com"]
+    resources: {{ $resources | toJson }}
+    verbs: ["create", "get"]
+  {{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  namespace: environments
+  name: child-installer
+rules:
+  - apiGroups: ["container.cnrm.cloud.google.com"]
+    resources: ["containerclusters"]
+    resourceNames: ["dev-primary"]
+    verbs: ["get"]

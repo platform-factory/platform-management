@@ -1,0 +1,224 @@
+"""No API access. Simulated DNS responses, identity checks and local Helm rendering."""
+
+from datetime import datetime, timezone, timedelta
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "apps/files"))
+import plan  # noqa: E402
+import runner  # noqa: E402
+import child  # noqa: E402
+
+PROJECT = "example-management"
+INSTALLER = "pf-child-installer@" + PROJECT + ".iam.gserviceaccount.com"
+
+
+def settings():
+    cfg = plan.load(ROOT / "settings.example.json")
+    cfg.update(
+        enabled=True,
+        installerExpiresAt=(datetime.now(timezone.utc) + timedelta(hours=4)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        ),
+    )
+    return cfg
+
+
+def env():
+    return dict(plan.load(plan.HERE / "dev.json"), enabled=True)
+
+
+def resources(cfg, target=None):
+    steps = plan.batches(cfg, target if target is not None else env(), INSTALLER, PROJECT)
+    return [item for _, items in steps for item in items]
+
+
+def successful(resource):
+    return {
+        **resource,
+        "metadata": {**resource["metadata"], "generation": 1},
+        "status": {"observedGeneration": 1, "conditions": [{"type": "Ready", "status": "True"}]},
+    }
+
+
+class Handoff(unittest.TestCase):
+    def test_chart(self):
+        with tempfile.TemporaryDirectory() as path:
+            charts = Path(path) / "apps"
+            shutil.copytree(ROOT / "apps", charts)
+            helm = [os.environ.get("HELM", "helm"), "template", "management-root", str(charts)]
+            with self.assertRaises(subprocess.CalledProcessError):
+                subprocess.check_output(helm, stderr=subprocess.PIPE)
+            helm += [
+                "--set",
+                f"managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}",
+            ]
+            for enable in (False, True):
+                (charts / "files/dev.json").write_text(
+                    json.dumps(dict(env(), enabled=enable)) + "\n"
+                )
+                docs = list(yaml.safe_load_all(subprocess.check_output(helm)))
+                self.assertFalse(any(d["kind"] == "Secret" for d in docs))
+                contexts = [d["spec"] for d in docs if d["kind"] == "ConfigConnector"]
+                self.assertEqual(contexts, [{"mode": "namespaced", "stateIntoSpec": "Absent"}])
+                jobs = [j for j in docs if j["kind"] == "Job"]
+                if enable:
+                    self.assertEqual(
+                        {j["spec"]["template"]["spec"]["serviceAccountName"] for j in jobs},
+                        {"child-installer", "environment-writer"},
+                    )
+                    (cfg,) = [
+                        d["data"]
+                        for d in docs
+                        if d["kind"] == "ConfigMap" and d["metadata"]["name"] == "environment-plan"
+                    ]
+                    for f, content in cfg.items():
+                        self.assertEqual(content, (charts / "files" / f).read_text())
+                    for role in (
+                        d
+                        for d in docs
+                        if d["kind"] == "Role" and d["metadata"]["namespace"] == "environments"
+                    ):
+                        for rule in role["rules"]:
+                            self.assertFalse(set(rule["verbs"]) - {"get", "create"})
+                            self.assertFalse(set(rule["resources"]) & {"*", "secrets", "jobs"})
+                else:
+                    self.assertEqual(jobs, [])
+
+    def test_placement(self):
+        cfg = settings()
+        docs = resources(cfg)
+        self.assertEqual(len(docs), 33)
+        self.assertEqual(docs, resources(cfg))
+        self.assertEqual(set(plan.GROUPS), {d["kind"] for d in docs})
+        self.assertEqual(len({(d["kind"], d["metadata"]["name"]) for d in docs}), len(docs))
+        host, orders = plan.project_ids(cfg)
+        for obj in docs:
+            a = obj["metadata"]["annotations"]
+            self.assertEqual(a[plan.ANNOTATION + "deletion-policy"], "abandon")
+            self.assertEqual(obj["metadata"]["namespace"], "environments")
+            if obj["kind"].startswith(("Compute", "Container")):
+                self.assertEqual(a[plan.ANNOTATION + "project-id"], host)
+        self.assertEqual(
+            {o["spec"]["resourceID"] for o in docs if o["kind"] == "Project"}, {host, orders}
+        )
+        (attach,) = [o for o in docs if o["kind"] == "ComputeSharedVPCServiceProject"]
+        self.assertEqual(attach["spec"]["projectRef"]["name"], orders)
+        (cluster,) = [o["spec"] for o in docs if o["kind"] == "ContainerCluster"]
+        self.assertFalse(cluster["controlPlaneEndpointsConfig"]["ipEndpointsConfig"]["enabled"])
+        self.assertTrue(cluster["privateClusterConfig"]["enablePrivateNodes"])
+        self.assertEqual(cluster["workloadIdentityConfig"]["workloadPool"], host + ".svc.id.goog")
+        self.assertNotIn("authenticatorGroupsConfig", cluster)
+        self.assertIn(cfg["installerExpiresAt"], docs[-1]["spec"]["condition"]["expression"])
+        self.assertEqual(docs[-1]["spec"]["resourceRef"]["name"], host)
+
+    def test_optional_group(self):
+        cfg = settings()
+        cfg["groups"]["orders-engineering"] = "orders@example.org"
+        self.assertEqual(len(resources(cfg)), 35)
+        self.assertEqual(
+            plan.child_values(cfg)["approvedDomains"][0]["groupEmail"], "orders@example.org"
+        )
+
+    def test_rejections(self):
+        for changes in (
+            {"projectPrefix": "bad/../../"},
+            {"enabled": False},
+            {"billingAccount": "123"},
+            {"installerExpiresAt": "1999-01-01T00:00:00Z"},
+            {"groups": {"other": "x@example.org"}},
+            {"folderId": "not-a-folder"},
+            {"untrusted": "extra"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                resources(dict(settings(), **changes))
+        for changes in (
+            {"enabled": False},
+            {"domainRevision": "main"},
+            {"cluster": "production"},
+            {"ranges": dict(env()["ranges"], pods=env()["ranges"]["nodes"])},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                resources(settings(), dict(env(), **changes))
+        with self.assertRaises(ValueError):
+            plan.approved(env(), b"forged")
+        with self.assertRaises(ValueError):
+            plan.distinct([("x", 1), ("x", 2)])
+
+    def test_replay_and_conflict(self):
+        cloud = {}
+
+        def api(row, create=False):
+            key = row["metadata"]["name"]
+            if create:
+                self.assertNotIn(key, cloud)
+                cloud[key] = successful(row)
+            return cloud.get(key)
+
+        items = resources(settings())[:2]
+        for _ in range(2):
+            runner.reconcile(items, time.monotonic() + 10, api)
+        self.assertEqual(len(cloud), 2)
+        first = next(iter(cloud.values()))
+        first["metadata"]["generation"] = 2
+        self.assertFalse(runner.ready(first))
+        del first["metadata"]["annotations"][runner.FINGERPRINT]
+        with self.assertRaises(ValueError):
+            runner.reconcile(items, time.monotonic() + 10, api)
+
+    def test_endpoint(self):
+        cfg = settings()
+        name = "gke-dev.e.gke.goog"
+        control = {"dnsEndpointConfig": {"endpoint": name}, "ipEndpointsConfig": {"enabled": False}}
+        live = {
+            "status": "RUNNING",
+            "location": "us-central1",
+            "name": "dev-primary",
+            "id": "abc",
+            "controlPlaneEndpointsConfig": control,
+        }
+        obj = successful(next(d for d in resources(cfg) if d["kind"] == "ContainerCluster"))
+        obj["status"]["observedState"] = {"controlPlaneEndpointsConfig": control}
+        self.assertEqual(child.verify(cfg, env(), obj, live), name)
+        for changed in [
+            dict(live, id=""),
+            dict(live, location="elsewhere"),
+            dict(
+                live,
+                controlPlaneEndpointsConfig={"dnsEndpointConfig": {"endpoint": "other.e.gke.goog"}},
+            ),
+        ]:
+            with self.assertRaises(ValueError):
+                child.verify(cfg, env(), obj, changed)
+
+    def test_child_preserves_release_control(self):
+        cfg = settings()
+        doc = child.root(cfg, "abc")
+        source = doc["spec"]["source"]
+        self.assertEqual(source["path"], "fleet/dev")
+        self.assertEqual(source["targetRevision"], "main")
+        self.assertNotIn("releases", source["helm"]["valuesObject"])
+        self.assertFalse(doc["spec"]["syncPolicy"]["automated"]["prune"])
+        self.assertNotIn("billingAccount", json.dumps(doc))
+        self.assertNotIn("groupEmail", json.dumps(doc))
+
+    def test_installer_rejects_another_owner(self):
+        nodes = json.dumps(
+            {"items": [{"status": {"conditions": [{"type": "Ready", "status": "True"}]}}]}
+        )
+        with (
+            patch.object(child, "kubectl", side_effect=[nodes, '{"metadata":{}}']),
+            self.assertRaises(ValueError),
+        ):
+            child.install(settings(), "abc")

@@ -1,0 +1,6 @@
+Platform Factory management
+Copyright 2026 thecloudgeek LLC
+
+The Config Connector operator in apps/files/operator.yaml comes from
+Google's Config Connector release 1.156.0, under Apache License 2.0.
+See README.md for verification and source.

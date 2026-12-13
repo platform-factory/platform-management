@@ -1,0 +1,14 @@
+{
+  "enabled": false,
+  "environment": "development",
+  "cluster": "dev-primary",
+  "region": "us-central1",
+  "zone": "us-central1-a",
+  "ranges": {
+    "nodes": "10.120.0.0/24",
+    "pods": "10.121.0.0/19",
+    "services": "10.122.0.0/22",
+    "master": "172.28.255.240/28"
+  },
+  "domainRevision": "a4bdf81f3d65efe01295847f1de5834f6845dc92"
+}

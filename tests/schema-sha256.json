@@ -1,0 +1,15 @@
+{
+  "computefirewalls.yaml": "eba41244f5a40685d99284ab129bf6566d1a772e58261506dc771adcda2dd935",
+  "computenetworks.yaml": "324e3c2c40234b55f2b835f27d4ff07658d0be562defc470527146240b4015cf",
+  "computerouternats.yaml": "a9e946c301549b18cd11a4ed0107e9b597e6e6780344c051dfc4da92169a7323",
+  "computerouters.yaml": "9f28175ff4054e850942038463dc534c68bc0cc47302c00a3c50e3d78cf311d9",
+  "computesharedvpchostprojects.yaml": "51367e283221261417a838fbb9ccf3f90485c335461981809924e3667efa5e64",
+  "computesharedvpcserviceprojects.yaml": "4b0640c898840b00ad7ee40e4b3356c34e16657a01360a6dbc8845fc5b6ab229",
+  "computesubnetworks.yaml": "2067498fda9babb29ad1459c4678f8e84b70620f890e47375410c0698a12593e",
+  "containerclusters.yaml": "c73bf166eb0810a89292e0f1fad24a6b71c2d54b5ac411d9e41c73dbbf24b63a",
+  "containernodepools.yaml": "836347b8d532d98515f7e6929c37f7488d5bb5c91757b61e15246a839beb69ab",
+  "iampolicymembers.yaml": "3857b636b797d04c66d5b8e3ab638ec0671a6c784a2dc4c96817a58573195d29",
+  "iamserviceaccounts.yaml": "6f6bc2a8529bd4614ac6e119ee2c5ed5b4040cf54bc37ff5fc00eb6042be7f44",
+  "projects.yaml": "53a098e6f822e73111e60654059996cce796542be247d142098abe4fb9dcb388",
+  "services.yaml": "1c1c4bf2ac71aef5f3e255f8c0607dc55a366d3fd7632fe44bac5fab655fde94"
+}
