@@ -197,7 +197,7 @@ def batches(cfg, env, installer_email, management_project):
                     "name": p,
                     "resourceID": p,
                     "folderRef": {"external": cfg["folderId"]},
-                    "billingAccountRef": {"external": "billingAccounts/" + cfg["billingAccount"]},
+                    "billingAccountRef": {"external": cfg["billingAccount"]},
                 },
                 annotations={ANNOTATION + "auto-create-network": "false"},
             )

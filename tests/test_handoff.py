@@ -113,6 +113,11 @@ class Handoff(unittest.TestCase):
         self.assertEqual(
             {o["spec"]["resourceID"] for o in docs if o["kind"] == "Project"}, {host, orders}
         )
+        # The 1.156 project controller adds billingAccounts/ itself.
+        for obj in docs:
+            if obj["kind"] == "Project":
+                self.assertEqual(obj["spec"]["billingAccountRef"]["external"], cfg["billingAccount"])
+                self.assertEqual(obj["spec"]["folderRef"]["external"], cfg["folderId"])
         (attach,) = [o for o in docs if o["kind"] == "ComputeSharedVPCServiceProject"]
         self.assertEqual(attach["spec"]["projectRef"]["name"], orders)
         (cluster,) = [o["spec"] for o in docs if o["kind"] == "ContainerCluster"]
