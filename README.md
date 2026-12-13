@@ -9,7 +9,7 @@ Each environment has a Shared VPC host project, one regional GKE cluster with a 
 | [Development](apps/files/dev.json) | `dev-primary` | `-dev-platform`, `-dev-orders` | `environment-settings` |
 | [Staging](apps/files/staging.json) | `staging-primary` | `-staging-platform`, `-staging-orders` | `environment-settings-staging` |
 
-Development has its bootstrap jobs retired. Staging is disabled. These defaults schedule no jobs and create no workload infrastructure on a fresh installation. Existing Config Connector resources continue to reconcile.
+The development handoff is complete. The staging bootstrap is active and requires separate private settings. Disable both bootstrap flags on an unrelated new installation. Existing Config Connector resources continue to reconcile.
 
 ## Initial installation
 
