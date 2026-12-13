@@ -11,6 +11,12 @@ Each environment has a Shared VPC host project, one regional GKE cluster with a 
 
 The development and staging installers are disabled after handoff. Config Connector continues to reconcile the cloud resources. The two workload clusters deploy independently from their respective release files. For a fresh installation, set up one environment at a time using the steps below.
 
+## From environment to release
+
+The [installer](apps/files/child.py) writes an Argo CD Application called `workload-root` into each cluster. Both roots read `platform-config/fleet/dev` on main. Staging supplies `values-staging.yaml` so it has its own release list. A change to the shared chart can affect both clusters. Release one workload through [platform-config](https://github.com/platform-factory/platform-config/tree/main/fleet), without rerunning the installer.
+
+The pilot pins one Orders domain. The [first installation record](https://github.com/platform-factory/platform-factory/blob/main/docs/build-log/development-pilot.md) describes the billing correction, the temporary reservation and the later Shared VPC attachment. Check the live project and network before treating a domain as ready for data.
+
 ## Initial installation
 
 Restrict writes and approvals in this repository to trusted platform administrators. Changing this code can exercise cloud privileges. [Management Terraform](https://github.com/platform-factory/platform-bootstrap/tree/main/management) installs Argo CD and its `management-root` application with the management project and service account names as chart values. It owns the `environments` namespace.
