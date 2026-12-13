@@ -9,7 +9,7 @@ Each environment has a Shared VPC host project, one regional GKE cluster with a 
 | [Development](apps/files/dev.json) | `dev-primary` | `-dev-platform`, `-dev-orders` | `environment-settings` |
 | [Staging](apps/files/staging.json) | `staging-primary` | `-staging-platform`, `-staging-orders` | `environment-settings-staging` |
 
-The development handoff is complete. The staging bootstrap is active and requires separate private settings. Disable both bootstrap flags on an unrelated new installation. Existing Config Connector resources continue to reconcile.
+The development and staging installers are disabled after handoff. Config Connector continues to reconcile the cloud resources. The two workload clusters deploy independently from their respective release files. For a fresh installation, set up one environment at a time using the steps below.
 
 ## Initial installation
 
@@ -41,7 +41,8 @@ The Python jobs use pinned image digests and download checksum-verified Helm, ku
 1. The writer creates Config Connector objects in dependency order and waits for each generation to report Ready. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
 2. The installer compares the observed cluster endpoint with the GKE API. It uses a short-lived metadata token and a temporary kubeconfig. It refuses a foreign installation and waits for the child root to sync. Both environments use the same management service accounts. The conditional installer grant applies to the selected platform project. Schedule separate windows to avoid overlapping access.
 3. Check `environment-writer-staging` and `child-installer-staging` in the management `environments` namespace. For development, use the `-dev` suffix. Confirm the VPC attachment, cluster identity, child `argocd/workload-root`, Orders project and namespace independently. Inspect only redacted status details. There is no automatic rollback of cloud objects.
-4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. The child continues deploying locally. The installer grant expires at its original cutoff.
+4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. The child continues deploying locally. With both installers retired, verify that the `child-installer` and `environment-writer` Roles have empty rules.
+5. The conditional installer grant expires at its original cutoff. To revoke it early, verify the completed job, project, service account and exact condition. Retire only the matching Config Connector IAMPolicyMember with its existing abandon policy, then remove that exact conditional IAM binding. Check that the installer has no remaining Container Admin binding in the child project.
 
 ### Retry and retirement
 
