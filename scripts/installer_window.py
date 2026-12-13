@@ -1,4 +1,4 @@
-"""Inspect a local dev installer cutoff. Never contacts a cluster or changes access."""
+"""Inspect a local workload installer cutoff. Never contacts a cluster or changes access."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
@@ -14,6 +14,7 @@ def read_settings(path):
     cfg = plan.load(path)
     plan.validate(cfg, active=False)
     cfg.setdefault("reserveOrdersOnly", False)
+    cfg.setdefault("environment", "development")
     return cfg
 
 
@@ -53,7 +54,7 @@ def main(argv=None, now=None):
 
     state = "ACTIVE" if active else "EXPIRED"
     print(
-        f"{state} local cutoff {cfg['installerExpiresAt']}. Live IAM and target unverified."
+        f"{state} {cfg['environment']} cutoff {cfg['installerExpiresAt']}. Live IAM and target unverified."
     )
     if previous:
         changed = {key for key in cfg if cfg[key] != previous[key]}

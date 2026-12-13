@@ -1,5 +1,6 @@
 {
   "enabled": true,
+  "bootstrap": false,
   "environment": "development",
   "cluster": "dev-primary",
   "region": "us-central1",
@@ -10,5 +11,5 @@
     "services": "10.122.0.0/22",
     "master": "172.28.255.240/28"
   },
-  "domainRevision": "a4bdf81f3d65efe01295847f1de5834f6845dc92"
+  "domainRevision": "0e32864c31679ce1bf2705de9f16ec15c5934591"
 }

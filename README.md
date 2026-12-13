@@ -1,34 +1,51 @@
 # Platform Factory management cluster
 
-A platform operator approves the development environment in Git. Management Argo CD installs Config Connector and runs two jobs. The first creates the cloud resources. The second seeds a local Argo CD in the child cluster. That cluster then tracks its own [workload configuration](https://github.com/platform-factory/platform-config/tree/main/fleet/dev).
+Terraform bootstraps the management cluster and its Argo CD root. Management runs Config Connector and two temporary jobs for each requested environment. The first job declares cloud infrastructure. The second installs a local Argo CD in the workload cluster. Each workload cluster then deploys from its own [release configuration](https://github.com/platform-factory/platform-config/tree/main/fleet/dev).
 
-This is a development pilot. It supports one small regional GKE cluster with a single node zone, an Orders domain, one Shared VPC and no automatic workload promotion. Its inputs are [dev.json](apps/files/dev.json) and the [pinned domain registration](https://github.com/platform-factory/platform-domains/blob/a4bdf81f3d65efe01295847f1de5834f6845dc92/domains/orders/domain.yaml). The rendering tests do not establish a working cloud deployment.
+Each environment has a Shared VPC host project, one regional GKE cluster with a single node zone and a separate project attached to the VPC for the Orders domain. The [pinned Orders registration](https://github.com/platform-factory/platform-domains/blob/0e32864c31679ce1bf2705de9f16ec15c5934591/domains/orders/domain.yaml) allows development and staging. Management has no production target. Workload promotion requires a separate change.
+
+| Declaration | Cluster | Platform and domain project suffixes | Private settings Secret |
+| --- | --- | --- | --- |
+| [Development](apps/files/dev.json) | `dev-primary` | `-dev-platform`, `-dev-orders` | `environment-settings` |
+| [Staging](apps/files/staging.json) | `staging-primary` | `-staging-platform`, `-staging-orders` | `environment-settings-staging` |
+
+Development has its bootstrap jobs retired. Staging is disabled. These defaults schedule no jobs and create no workload infrastructure on a fresh installation. Existing Config Connector resources continue to reconcile.
 
 ## Initial installation
 
 Restrict writes and approvals in this repository to trusted platform administrators. Changing this code can exercise cloud privileges. [Management Terraform](https://github.com/platform-factory/platform-bootstrap/tree/main/management) installs Argo CD and its `management-root` application with the management project and service account names as chart values. It owns the `environments` namespace.
 
-Start with `enabled` set to `false` in dev.json. The chart installs only the pinned operator, its namespaced configuration and the two job identities with separate RBAC. It needs a cluster without the Config Connector add-on or an existing controller. The [operator manifest](apps/files/operator.yaml) is the unmodified `operator-system/configconnector-operator.yaml` in the [1.156.0 bundle](https://storage.googleapis.com/configconnector-operator/1.156.0/release-bundle.tar.gz). Its SHA-256 is `674ea70d8d191fb0998df277f0c14fb9c7a3347b900bf6191aa7b02fc6a6a443`. The template checks this digest.
+Start with `bootstrap` set to `false` in both declarations. The chart installs the operator, its namespaced configuration, the plan ConfigMap and two job identities. Both job Roles remain empty with no bootstrap requested. Use a cluster without the Config Connector add-on or an existing controller. The [operator manifest](apps/files/operator.yaml) is the unmodified `operator-system/configconnector-operator.yaml` in the [1.156.0 bundle](https://storage.googleapis.com/configconnector-operator/1.156.0/release-bundle.tar.gz). Its SHA-256 is `674ea70d8d191fb0998df277f0c14fb9c7a3347b900bf6191aa7b02fc6a6a443`. The template checks this digest.
 
 ### Authority and private settings
 
 - Bind only the namespaced controller in `cnrm-system` to the management Config Connector identity. It needs project creation and [Shared VPC administration](https://docs.cloud.google.com/vpc/docs/provisioning-shared-vpc) on an isolated folder, billing linkage on the chosen account, and the necessary service usage, IAM, network, node identity and GKE permissions in the new projects. Check effective grants after creation. [Project creator ownership](https://docs.cloud.google.com/resource-manager/docs/access-control-proj) can confer wider access than needed. Review those grants independently.
-- Use a unique, unused prefix. Verify the projects do not already exist. Config Connector can acquire existing resources by name. Reserve the environment ranges in [dev.json](apps/files/dev.json) outside the management network.
-- Copy [settings.example.json](settings.example.json) to a private absolute path outside Git. Set a real billing ID, numeric folder ID as a string, project prefix, `enabled: true` and a UTC `installerExpiresAt` within six hours, formatted like `2026-12-13T17:00:00Z`. Reserve enough time for cluster creation. The installer binding is conditional and expires at that time, even if the job fails. It is a short-lived administrative grant on the child platform project.
+- Verify both derived project IDs are unused before a new installation. Config Connector can acquire existing resources by name. Reserve the network ranges in the declaration. The planner checks them against the peer environment and management defaults. Check routes to other connected networks independently.
+- Make a separate copy of [settings.example.json](settings.example.json) per environment at a private absolute path outside Git. Supply the billing ID, numeric folder ID as a string, project prefix, `enabled: true` and a UTC `installerExpiresAt` within six hours, formatted like `2026-12-13T17:00:00Z`. Development accepts a 3–15 character prefix. Staging requires 3–13 characters and the additional field `"environment": "staging"`. An omitted environment means development. The reserved-project shortcut applies only to development.
 - Keep `groups` empty for a pilot without human access. To enable it at the outset, map `orders-engineering` to the approved group email after setting up Google Groups for GKE. The role bindings permit cluster discovery, project metrics and namespace observation. An email address alone cannot verify membership.
-- With a confirmed management kubeconfig context, use `scripts/install-settings.sh MANAGEMENT_CONTEXT /private/path/settings.json`. This validates and installs the `environment-settings` Secret in `environments`. Only service identifiers and the time window belong there. Never add keys, tokens or passwords. Treat local rendered manifests as private because they contain account identifiers.
+- Use the verified management context and the command for the chosen environment. The script checks the target before installing the Secret in `environments`. Never add keys, tokens or passwords. Treat rendered plans as private.
+
+```sh
+# Development
+scripts/install-settings.sh "$MANAGEMENT_CONTEXT" /private/path/development.json
+# Staging
+scripts/install-settings.sh "$MANAGEMENT_CONTEXT" /private/path/staging.json staging
+```
 
 ### Activation
 
-Enable development by reviewing and merging the change to `enabled` in [dev.json](apps/files/dev.json). Both enable flags must be true. There are no child Terraform resources. The Python jobs use pinned image digests and download checksum-verified Helm, kubectl and Argo CD chart archives. Permit HTTPS access to Google APIs, Docker Hub, dl.k8s.io, get.helm.sh and GitHub including release assets. This pilot uses upstream images through NAT on the workload side. Management Terraform retains its own image caches.
+Review a change setting **both** `enabled` and `bootstrap` to `true` in the intended environment's declaration. For staging, leave [dev.json](apps/files/dev.json) unchanged. Confirm the child chart has [values-staging.yaml](https://github.com/platform-factory/platform-config/blob/main/fleet/dev/values-staging.yaml) with the intended release list. Staging uses this file even though the shared chart path is `fleet/dev`. Development uses the chart defaults.
 
-1. `environment-writer-dev` creates Config Connector objects in dependency order and waits for each generation to report Ready. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
-2. `child-installer-dev` reads the observed cluster endpoint and compares it with the GKE API. It uses a short-lived metadata token and a temporary kubeconfig. It refuses a foreign installation and keeps the separate workload release list under the child root’s control. The job waits for the child root to sync. Confirm actual policy admission and workload health separately.
-3. Monitor `kubectl -n environments logs job/environment-writer-dev` and `kubectl -n environments logs job/child-installer-dev` in the management context. Inspect only redacted status details when diagnosing failures. There is no automatic rollback of cloud objects.
+The Python jobs use pinned image digests and download checksum-verified Helm, kubectl and Argo CD chart archives. Permit HTTPS access to Google APIs, Docker Hub, dl.k8s.io, get.helm.sh and GitHub including release assets. Workload nodes can reach upstream images through NAT.
+
+1. The writer creates Config Connector objects in dependency order and waits for each generation to report Ready. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
+2. The installer compares the observed cluster endpoint with the GKE API. It uses a short-lived metadata token and a temporary kubeconfig. It refuses a foreign installation and waits for the child root to sync. Both environments use the same management service accounts. The conditional installer grant applies to the selected platform project. Schedule separate windows to avoid overlapping access.
+3. Check `environment-writer-staging` and `child-installer-staging` in the management `environments` namespace. For development, use the `-dev` suffix. Confirm the VPC attachment, cluster identity, child `argocd/workload-root`, Orders project and namespace independently. Inspect only redacted status details. There is no automatic rollback of cloud objects.
+4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. The child continues deploying locally. The installer grant expires at its original cutoff.
 
 ### Retry and retirement
 
-A failed sync can be retried after fixing its prerequisite. If the window has expired, an administrator must install a newly reviewed expiry and request another sync. The role from the previous window remains ineffective after expiry. No automatic renewal occurs. Secret updates alone do not trigger a sync. A retry with unchanged inputs verifies owner markers and resumes incomplete creation.
+For an incomplete handoff, follow the [installer window guide](scripts/installer-window.md). Secret updates alone do not trigger a sync. A retry with unchanged inputs verifies owner markers and resumes incomplete creation. There is no automatic access renewal.
 
 The writer sets `deletion-policy: abandon`. Disabling jobs or removing a file leaves provisioned infrastructure in place, including its costs. Retire work through a separately approved inventory and cleanup. Before restoring lost management state, disable automated sync, fence previous writers and verify resource IDs. The in-cluster markers alone cannot detect a complete loss of both clusters.
 

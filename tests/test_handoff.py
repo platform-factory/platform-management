@@ -35,8 +35,8 @@ def settings():
     return cfg
 
 
-def env():
-    return dict(plan.load(plan.HERE / "dev.json"), enabled=True)
+def env(slug="dev"):
+    return dict(plan.load(plan.HERE / (slug + ".json")), enabled=True, bootstrap=True)
 
 
 def resources(cfg, target=None):
@@ -57,6 +57,9 @@ class Handoff(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             charts = Path(path) / "apps"
             shutil.copytree(ROOT / "apps", charts)
+            (charts / "files/staging.json").write_text(
+                json.dumps(dict(env("staging"), enabled=False, bootstrap=False)) + "\n"
+            )
             helm = [os.environ.get("HELM", "helm"), "template", "management-root", str(charts)]
             with self.assertRaises(subprocess.CalledProcessError):
                 subprocess.check_output(helm, stderr=subprocess.PIPE)
@@ -66,7 +69,7 @@ class Handoff(unittest.TestCase):
             ]
             for enable in (False, True):
                 (charts / "files/dev.json").write_text(
-                    json.dumps(dict(env(), enabled=enable)) + "\n"
+                    json.dumps(dict(env(), enabled=enable, bootstrap=enable)) + "\n"
                 )
                 docs = list(yaml.safe_load_all(subprocess.check_output(helm)))
                 self.assertFalse(any(d["kind"] == "Secret" for d in docs))

@@ -78,6 +78,8 @@ class InstallerWindow(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("STOP", text)
         self.assertEqual(self.inspect(compare=True, reserveOrdersOnly=False)[0], 0)
+        self.assertEqual(self.inspect(compare=True, environment="staging")[0], 2)
+        self.assertEqual(self.inspect(environment="staging")[0], 0)
 
     def test_unknown_target_and_invalid_input(self):
         self.assertEqual(self.inspect(local="another-context")[0], 2)

@@ -9,14 +9,19 @@ import time
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from plan import HERE, NS, batches, check, load
+from plan import HERE, NS, TARGETS, batches, check, environment, load
 
 SA = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 FINGERPRINT = "platform.thecloudgeek.io/request-sha256"
 
 
 def settings():
-    return load("/settings/settings.json"), load(HERE / "dev.json")
+    name = os.environ["TARGET_ENVIRONMENT"]
+    check(name in TARGETS, "unsupported workload environment")
+    cfg = load("/settings/settings.json")
+    env = load(HERE / (TARGETS[name] + ".json"))
+    check(environment(cfg) == name == env["environment"], "job target mismatch")
+    return cfg, env
 
 
 def call(obj, create=False):
