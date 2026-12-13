@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "bootstrap": true,
+  "bootstrap": false,
   "environment": "staging",
   "cluster": "staging-primary",
   "region": "us-central1",
