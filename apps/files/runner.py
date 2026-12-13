@@ -63,21 +63,38 @@ def ready(obj):
     )
 
 
+def inspect_request(row, api):
+    # Hash the original request, before adding its marker, on both passes.
+    row = json.loads(json.dumps(row))
+    fp = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+    row["metadata"]["annotations"][FINGERPRINT] = fp
+    key = row["kind"] + "/" + row["metadata"]["name"]
+    seen = api(row)
+    if seen is not None:
+        check(not seen["metadata"].get("deletionTimestamp"), key + " is deleting")
+        check(
+            seen["metadata"].get("annotations", {}).get(FINGERPRINT) == fp,
+            f"{key} differs or has another owner. Inspect it before continuing.",
+        )
+    return key, row, seen is None
+
+
+def preflight(steps, api):
+    # A conflicting cluster in a later batch must block even the first IAM grant.
+    keys = set()
+    for _, rows in steps:
+        for row in rows:
+            key, _, _ = inspect_request(row, api)
+            check(key not in keys, f"Duplicate request for {key}")
+            keys.add(key)
+
+
 def reconcile(rows, deadline, api=call):
     waiting = {}
     for row in rows:
-        row = json.loads(json.dumps(row))
-        fp = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
-        row["metadata"]["annotations"][FINGERPRINT] = fp
-        key = row["kind"] + "/" + row["metadata"]["name"]
-        seen = api(row)
-        if seen is None:
+        key, row, missing = inspect_request(row, api)
+        if missing:
             api(row, create=True)
-        else:
-            check(
-                seen["metadata"].get("annotations", {}).get(FINGERPRINT) == fp,
-                f"{key} differs or has another owner. Inspect it before continuing.",
-            )
         waiting[key] = row
     while waiting:
         check(time.monotonic() < deadline, "readiness timeout: " + ",".join(waiting))
@@ -113,9 +130,10 @@ def main():
     cfg, env = settings()
     steps = list(batches(cfg, env, os.environ["INSTALLER_EMAIL"], os.environ["MANAGEMENT_PROJECT"]))
     deadline = time.monotonic() + 3300
+    preflight(steps, call)
     for name, rows in steps:
         print(f"{name}: {len(rows)} resources")
-        reconcile(rows, deadline)
+        reconcile(rows, deadline, api=call)
     print("Environment and installer grant ready.")
 
 

@@ -95,11 +95,22 @@ def validate(cfg, now=None, active=True):
     check(all(len(p) <= 30 for p in project_ids(cfg)), "project ID exceeds 30 characters")
     check(not reserve or not cfg["groups"], "reserved project cannot grant team access")
     if cfg["groups"]:
+        address = cfg["groups"]["orders-engineering"]
         check(
-            re.fullmatch(
-                r"[a-z0-9_.+-]+@[a-z0-9.-]+[.][a-z]{2,}", cfg["groups"]["orders-engineering"]
-            ),
+            isinstance(address, str)
+            and len(address) <= 254
+            and re.fullmatch(
+                r"[a-z0-9][a-z0-9_+-]*(?:[.][a-z0-9_+-]+)*@"
+                r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}",
+                address,
+            )
+            and len(address.partition("@")[0]) <= 64
+            and not address.endswith(".gserviceaccount.com"),
             "invalid group email",
+        )
+        check(
+            address.partition("@")[0].partition("+")[0] != "gke-security-groups",
+            "bind the domain group, never the GKE security parent",
         )
     until = dt.datetime.strptime(cfg["installerExpiresAt"], "%Y-%m-%dT%H:%M:%SZ").replace(
         tzinfo=dt.timezone.utc
