@@ -10,7 +10,14 @@
   {{- if or (ne $env.environment $name) (ne $env.cluster (printf "%s-primary" $slug)) -}}
     {{- fail (printf "%s target mismatch" $slug) -}}
   {{- end -}}
-  {{- if $env.bootstrap -}}
+  {{- $target := "" -}}
+  {{- if hasKey $env "managementTarget" -}}
+    {{- if or (not (kindIs "string" $env.managementTarget)) (not (regexMatch "^[a-f0-9]{64}$" $env.managementTarget)) -}}
+      {{- fail "invalid management target" -}}
+    {{- end -}}
+    {{- $target = $env.managementTarget -}}
+  {{- end -}}
+  {{- if and $env.bootstrap (or (eq $target "") (eq $target (sha256sum $.Values.managementProject))) -}}
     {{- if not $env.enabled }}{{ fail "bootstrap requested for disabled environment" }}{{ end -}}
     {{- if not (has $name $domain.environments) }}{{ fail "Orders not approved for environment" }}{{ end -}}
     {{- $secret := ternary "environment-settings" "environment-settings-staging" (eq $slug "dev") -}}

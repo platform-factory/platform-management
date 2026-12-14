@@ -196,6 +196,12 @@ def child_values(cfg):
 def validate_bootstrap(cfg, env, installer_email, management_project):
     validate(cfg)
     check(environment(cfg) == env["environment"], "settings target mismatch")
+    if "managementTarget" in env:
+        check(
+            env["managementTarget"] == hashlib.sha256(management_project.encode()).hexdigest()
+            and management_project == cfg["projectPrefix"] + "-mgmt",
+            "wrong management target or project prefix",
+        )
     approved(env, (HERE / "orders.yaml").read_bytes())
     host, orders = project_ids(cfg)
     check(
