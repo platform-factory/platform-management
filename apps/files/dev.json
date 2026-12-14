@@ -11,5 +11,6 @@
     "services": "10.122.0.0/22",
     "master": "172.28.255.240/28"
   },
-  "domainRevision": "0e32864c31679ce1bf2705de9f16ec15c5934591"
+  "domainRevision": "0e32864c31679ce1bf2705de9f16ec15c5934591",
+  "registryDigest": "82bf8a5c4d8a11e026239e5321fbddcadb865bf3ec3106859c8cde86aff01f63"
 }

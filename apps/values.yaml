@@ -1,4 +1,5 @@
 # Set by the Terraform-owned Argo CD Application.
 managementProject: ""
+gitOwner: ""
 kccEmail: ""
 installerEmail: ""

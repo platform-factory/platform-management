@@ -5,7 +5,7 @@ import json
 import re
 
 
-def migration(root, environment, cluster, old, new):
+def migration(root, environment, cluster, old, new, owner):
     meta, spec = root["metadata"], root["spec"]
     source, status = spec["source"], root["status"]
     values = source["helm"]["valuesObject"]
@@ -25,12 +25,14 @@ def migration(root, environment, cluster, old, new):
         and source["helm"].get("valueFiles", [])
         == (["values-staging.yaml"] if environment == "staging" else [])
         and source["path"] == "fleet/dev"
-        and source["repoURL"]
-        == "https://github.com/platform-factory/platform-config.git"
-        and source["targetRevision"] in ("main", old)
+        and isinstance(owner, str) and len(owner) <= 39
+        and re.fullmatch("[a-z][a-z0-9]*(-[a-z0-9]+)*", owner)
+        and owner != "platform-factory" and values["gitOwner"] == owner
+        and source["repoURL"] == f"https://github.com/{owner}/platform-config.git"
+        and source["targetRevision"] == old
         and values["environment"] == environment
         and "releases" not in values
-        and spec["syncPolicy"]["automated"]["prune"] is False
+        and "automated" not in spec.get("syncPolicy", {})
         and status["health"]["status"] == "Healthy"
         and status["sync"]["status"] == "Synced"
         and status["sync"]["revision"] == old
@@ -41,7 +43,7 @@ def migration(root, environment, cluster, old, new):
         )
         and meta.get("uid")
         and meta["resourceVersion"]
-        and all(re.fullmatch("[a-f0-9]{40}", pin) for pin in (old, new))
+        and all(re.fullmatch("[a-f0-9]{40}", pin) and pin != "0" * 40 for pin in (old, new))
     ):
         raise ValueError("unexpected root, cluster, revision or health")
     return [
@@ -59,7 +61,7 @@ def migration(root, environment, cluster, old, new):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("snapshot", type=argparse.FileType("r"))
-    for name in ("environment", "cluster", "old", "new"):
+    for name in ("environment", "cluster", "old", "new", "owner"):
         cli.add_argument(name)
     args = cli.parse_args()
     print(
@@ -70,6 +72,7 @@ if __name__ == "__main__":
                 args.cluster,
                 args.old,
                 args.new,
+                args.owner,
             ),
             indent=2,
         )

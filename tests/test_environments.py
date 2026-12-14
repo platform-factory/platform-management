@@ -39,9 +39,11 @@ class Environments(unittest.TestCase):
             ),
         ]
         cfg = dict(settings(), installerExpiresAt="2030-01-01T04:00:00Z")
+        # The new root has explicit adopter ownership, an immutable revision and manual sync.
+        # The create-only infrastructure requests below must retain their original hashes.
         self.assertEqual(
             digest(child.root(cfg, "abc")),
-            "2adffb816951c2393330f247480b4a25a300461d2c860dadc33d65ba32302e21",
+            "925a1e509aaa1b543b78a7b2748cb5085b74dbd19571520d84ea48e7de1b1f6a",
         )
         now = datetime(2030, 1, 1, tzinfo=timezone.utc)
         validate = plan.validate
@@ -91,8 +93,9 @@ class Environments(unittest.TestCase):
                 "valueFiles": ["values-staging.yaml"],
                 "valuesObject": {
                     "environment": "staging",
+                    "gitOwner": "example-enterprise",
                     "platformProjectId": host,
-                    "approvedDomains": [{"name": "orders", "projectId": orders, "ready": True}],
+                    "approvedDomains": [{"name": "orders", "projectId": orders, "ready": True, "ownerGroup": "orders-engineering", "bindings": []}],
                 },
             },
         )
@@ -136,13 +139,13 @@ class Environments(unittest.TestCase):
         ):
             with self.assertRaisesRegex(ValueError, "disjoint"):
                 resources(stage(), dict(target, ranges=dict(target["ranges"], nodes=overlap)))
-        denied = b"name: orders\nownerGroup: orders-engineering\nenvironments: [development]\n"
-        with patch.object(plan, "ORDER_HASH", hashlib.sha256(denied).hexdigest()):
-            with self.assertRaisesRegex(ValueError, "Orders not approved"):
-                plan.approved(target, denied)
+        snapshot = settings()["registry"]
+        snapshot["domains"][0]["environments"] = ["development"]
+        with self.assertRaisesRegex(ValueError, "domain not approved"):
+            plan.approved(dict(target, registryDigest=plan.registry_digest(snapshot)), snapshot)
 
     def test_secret_and_job_binding(self):
-        with patch.dict(os.environ, TARGET_ENVIRONMENT="staging"):
+        with patch.dict(os.environ, TARGET_ENVIRONMENT="staging", GIT_OWNER="example-enterprise"):
             with patch.object(runner, "load", side_effect=[stage(), env("staging")]):
                 cfg, target = runner.settings()
                 self.assertEqual(cfg["environment"], target["environment"])
@@ -165,7 +168,7 @@ class Environments(unittest.TestCase):
                 "management-root",
                 str(chart),
                 "--set",
-                f"managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}",
+                f"gitOwner=example-enterprise,managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}",
             ]
 
             def write(slug, enabled, bootstrap):

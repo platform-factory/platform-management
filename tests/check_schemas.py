@@ -10,6 +10,7 @@ import jsonschema
 import yaml
 
 from test_handoff import env, plan, resources, settings
+from test_adoption import example
 
 UPSTREAM = "https://raw.githubusercontent.com/GoogleCloudPlatform/k8s-config-connector/e054b6f9780990ef3e60aa0cd17be8fa964cfdc0/config/crds/resources/apiextensions.k8s.io_v1_customresourcedefinition_"
 
@@ -54,19 +55,20 @@ if __name__ == "__main__":
     for environment, slug in plan.TARGETS.items():
         for groups in ({}, {"orders-engineering": "orders@example.org"}):
             cfg = dict(settings(), groups=groups, environment=environment)
-            docs = resources(cfg, env(slug))
+            target = env(slug)
+            if environment == "production":
+                snapshot = cfg["registry"]
+                snapshot["domains"][0]["environments"].append(environment)
+                target.update(bootstrap=False, domainRevision=snapshot["revision"],
+                              registryDigest=plan.registry_digest(snapshot))
+            docs = resources(cfg, target)
             for doc in docs:
                 schemas[doc["kind"]].validate(doc)
             print(f"{environment}: {len(docs)} resources pass {len(schemas)} pinned schemas")
+        candidate, request = example(environment)
+        docs = resources(candidate, request)
+        for doc in docs:
+            schemas[doc["kind"]].validate(doc)
+        print(f"Two domains in {environment}: {len(docs)} resources pass {len(schemas)} pinned schemas")
     for doc in resources(dict(settings(), reserveOrdersOnly=True)):
         schemas[doc["kind"]].validate(doc)
-    if not args.cache:
-        url = (
-            "https://raw.githubusercontent.com/platform-factory/platform-domains/"
-            + plan.PIN
-            + "/domains/orders/domain.yaml"
-        )
-        plan.check(
-            urlopen(url, timeout=20).read() == (plan.HERE / "orders.yaml").read_bytes(),
-            "domain pin mismatch",
-        )

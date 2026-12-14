@@ -2,7 +2,7 @@
 
 Use the **team group's primary email** from Google Workspace or Cloud Identity.
 A group shown in Google Cloud IAM can be reused. Verify its identity and
-membership with the directory administrator. This pilot supports the registered
+membership with the directory administrator. The examples below use the registered
 `orders-engineering` owner of [Orders](../apps/files/orders.yaml) in development
 and staging. Each environment has its own mapping. Neither requires an address
 until human access is requested.
@@ -120,8 +120,10 @@ Keep the previous installer and writer retired. In a protected reader, pin a rev
 registry commit. Use `registry.ownership.resolve` from platform-domains with current
 host observations and the worker's read-only ledger. Registering a repository does
 not provision its environment. For each already provisioned child, take an export of
-the three management fields and pass it to `plan.bind_owners(values, rows)`. For a
-new Orders child, `child.root(cfg, cluster_id, bindings=rows)` does this directly.
+the reviewed management fields and compare each owner before changing bindings.
+For a new child, pass the protected snapshot in settings as described in
+[installation inputs](../README.md#installation-inputs). The installer calls
+`child.root(cfg, cluster_id)` only after validating the request against the snapshot.
 
 Review the values diff against the specific child and chart revision. Strict mode
 requires every domain to include bindings, even if empty. It checks the selected

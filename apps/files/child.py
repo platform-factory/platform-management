@@ -3,7 +3,6 @@
 import hashlib
 import json
 import os
-import re
 import shutil
 import subprocess
 import tarfile
@@ -18,6 +17,7 @@ from plan import (
     check,
     child_values,
     environment,
+    pin,
     project_ids,
     resource,
     validate_bootstrap,
@@ -83,12 +83,12 @@ def tools():
         Path(item).chmod(0o700)
 
 
-def root(cfg, cluster_id, *, bindings=None, fleet_revision=None):
-    if fleet_revision is not None:
-        check(re.fullmatch("[0-9a-f]{40}", fleet_revision), "invalid fleet revision")
-    helm = {"valuesObject": child_values(cfg, bindings)}
-    if environment(cfg) == "staging":
-        helm["valueFiles"] = ["values-staging.yaml"]
+def root(cfg, cluster_id):
+    check(pin(cfg.get("fleetRevision")), "immutable fleet revision required")
+    helm = {"valuesObject": child_values(cfg)}
+    owner = helm["valuesObject"]["gitOwner"]
+    if environment(cfg) != "development":
+        helm["valueFiles"] = [f"values-{environment(cfg)}.yaml"]
     return {
         "apiVersion": "argoproj.io/v1alpha1",
         "kind": "Application",
@@ -96,25 +96,18 @@ def root(cfg, cluster_id, *, bindings=None, fleet_revision=None):
         "spec": {
             "project": "default",
             "source": {
-                "repoURL": "https://github.com/platform-factory/platform-config.git",
-                "targetRevision": fleet_revision or "main",
+                "repoURL": f"https://github.com/{owner}/platform-config.git",
+                "targetRevision": cfg["fleetRevision"],
                 "path": "fleet/dev",
                 "helm": helm,
             },
             "destination": {"server": "https://kubernetes.default.svc", "namespace": "argocd"},
-            "syncPolicy": {
-                "automated": {"selfHeal": True, "prune": False},
-                "retry": {
-                    "limit": 6,
-                    "backoff": {"duration": "10s", "maxDuration": "2m", "factor": 2},
-                },
-            },
         },
     }
 
 
 def verify(cfg, env, obj, live):
-    host, _ = project_ids(cfg)
+    host = project_ids(cfg)[0]
     check(
         obj
         and runner.ready(obj)
@@ -149,7 +142,7 @@ def verify(cfg, env, obj, live):
 def connect(cfg, env):
     cluster = env["cluster"]
     obj = runner.call(resource("ContainerCluster", cluster))
-    host, _ = project_ids(cfg)
+    host = project_ids(cfg)[0]
     token_url = (
         "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
     )
@@ -200,7 +193,9 @@ def wait_for_nodes():
             nodes = json.loads(kubectl("get", "nodes", "-o", "json"))["items"]
         except subprocess.CalledProcessError:
             if time.monotonic() >= deadline:
-                raise RuntimeError("child API unavailable after waiting for installer access") from None
+                raise RuntimeError(
+                    "child API unavailable after waiting for installer access"
+                ) from None
         else:
             if any(
                 c["type"] == "Ready" and c["status"] == "True"
@@ -212,7 +207,9 @@ def wait_for_nodes():
         time.sleep(10)
 
 
-def install(cfg, cluster_id, *, fleet_revision=None):
+def install(cfg, cluster_id):
+    check(environment(cfg) != "production", "production supports planning only")
+    desired = root(cfg, cluster_id)
     wait_for_nodes()
     ns = kubectl("get", "ns", "argocd", "--ignore-not-found", "-o", "json")
     if ns:
@@ -265,9 +262,11 @@ def install(cfg, cluster_id, *, fleet_revision=None):
             json.loads(current)["metadata"].get("annotations", {}).get(BOUND) == cluster_id,
             "refusing to replace an unknown root",
         )
-        observed = json.loads(current)["spec"]["source"]["targetRevision"]
+        observed = json.loads(current)["spec"]
         check(
-            observed == (fleet_revision or "main"),
+            observed.get("source") == desired["spec"]["source"]
+            and "sources" not in observed
+            and "automated" not in observed.get("syncPolicy", {}),
             "refusing to migrate an installed root through the bootstrap job",
         )
     kubectl(
@@ -276,21 +275,16 @@ def install(cfg, cluster_id, *, fleet_revision=None):
         "--field-manager=child-installer",
         "-f",
         "-",
-        doc=root(cfg, cluster_id, fleet_revision=fleet_revision),
+        doc=desired,
     )
-    for _ in range(60):
-        app = json.loads(kubectl("-n", "argocd", "get", "application", ROOT_NAME, "-o", "json"))
-        status = app.get("status", {})
-        sync = status.get("sync", {})
-        if (
-            sync.get("status") == "Synced"
-            and status.get("health", {}).get("status") == "Healthy"
-            and (fleet_revision is None or sync.get("revision") == fleet_revision)
-        ):
-            print("Child root synced at revision", sync["revision"])
-            return
-        time.sleep(8)
-    raise RuntimeError("child root did not reach Synced and Healthy")
+    app = json.loads(kubectl("-n", "argocd", "get", "application", ROOT_NAME, "-o", "json"))
+    check(
+        app["spec"]["source"] == desired["spec"]["source"]
+        and "sources" not in app["spec"]
+        and "automated" not in app["spec"].get("syncPolicy", {}),
+        "unexpected child root source or sync mode",
+    )
+    print("Pinned child root installed. Manual sync and independent health verification required.")
 
 
 def main():
@@ -300,7 +294,7 @@ def main():
     with tempfile.TemporaryDirectory() as path:
         os.chdir(path)
         tools()
-        install(cfg, connect(cfg, env), fleet_revision=env.get("fleetRevision"))
+        install(cfg, connect(cfg, env))
 
 
 if __name__ == "__main__":

@@ -18,12 +18,12 @@ class Pinning(unittest.TestCase):
                 "sync": {"status": "Synced", "revision": "a" * 40},
             }
             self.assertFalse(plan.load(plan.HERE / (slug + ".json"))["bootstrap"])
-            patch = migration(root, env, "cluster", "a" * 40, "b" * 40)
+            patch = migration(root, env, "cluster", "a" * 40, "b" * 40, "example-enterprise")
             self.assertEqual(
                 [x["op"] for x in patch], ["test", "test", "test", "replace"]
             )
             self.assertEqual(patch[-1]["path"], "/spec/source/targetRevision")
-            fresh = child.root(cfg, "cluster", fleet_revision="b" * 40)
+            fresh = child.root(dict(cfg, fleetRevision="b" * 40), "cluster")
             self.assertEqual(
                 fresh["spec"]["source"]["targetRevision"], patch[-1]["value"]
             )
@@ -33,19 +33,19 @@ class Pinning(unittest.TestCase):
                 ("a" * 40, "b" * 40, "other"),
             ]:
                 with self.assertRaises(ValueError):
-                    migration(root, env, cluster, old, new)
+                    migration(root, env, cluster, old, new, "example-enterprise")
             root["status"]["sync"]["status"] = "OutOfSync"
             with self.assertRaises(ValueError):
-                migration(root, env, "cluster", "a" * 40, "b" * 40)
+                migration(root, env, "cluster", "a" * 40, "b" * 40, "example-enterprise")
         with self.assertRaises(ValueError):
-            child.root(cfg, "cluster", fleet_revision="main")
+            child.root(dict(cfg, fleetRevision="main"), "cluster")
 
     def test_bootstrap_cannot_unpin_existing_child(self):
         import json
         from unittest.mock import patch
 
         cfg = settings()
-        existing = child.root(cfg, "cluster", fleet_revision="a" * 40)
+        existing = child.root(dict(cfg, fleetRevision="b" * 40), "cluster")
         controls = [
             json.dumps({"metadata": {"annotations": {child.BOUND: "cluster"}}}),
             json.dumps(existing),
@@ -80,7 +80,7 @@ class Pinning(unittest.TestCase):
         }
 
         def patch():
-            return migration(root, "development", "cluster", old, new)
+            return migration(root, "development", "cluster", old, new, "example-enterprise")
 
         for phase in ("Running", "Terminating", "Failed", "Error", None):
             root["status"]["operationState"] = {"phase": phase}

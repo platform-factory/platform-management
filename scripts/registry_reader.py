@@ -26,7 +26,8 @@ def reconcile(cfg, context, registry, apply=False, wait=0, command=run):
     plan.validate(cfg)
     plan.check(re.fullmatch(r"[a-z][a-z0-9-]{4,28}[a-z0-9]", registry), "invalid registry project")
     slug = plan.TARGETS[plan.environment(cfg)]
-    host, _ = plan.project_ids(cfg)
+    plan.check(slug != "prod", "production supports planning only")
+    host = plan.project_ids(cfg)[0]
     mgmt = cfg["projectPrefix"] + "-mgmt"
     plan.check(context == f"gke_{mgmt}_us-central1-a_pf-management", "wrong context")
     endpoint = command("gcloud", "container", "clusters", "describe", "pf-management",

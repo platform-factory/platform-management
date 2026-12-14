@@ -2,20 +2,21 @@
 
 Terraform bootstraps the management cluster and its Argo CD root. Management runs Config Connector and two temporary jobs for each requested environment. The first job declares cloud infrastructure. The second installs a local Argo CD in the workload cluster. Each workload cluster then deploys from its own [release configuration](https://github.com/platform-factory/platform-config/tree/main/fleet/dev).
 
-Each environment has a Shared VPC host project, one regional GKE cluster with a single node zone and a separate project attached to the VPC for the Orders domain. The [pinned Orders registration](https://github.com/platform-factory/platform-domains/blob/0e32864c31679ce1bf2705de9f16ec15c5934591/domains/orders/domain.yaml) allows development and staging. Management has no production target. Workload promotion requires a separate change.
+**Local adoption candidate.** Plan a Shared VPC host, a GKE cluster and one attached resource project for each approved domain. The example settings describe the historical Orders fixture. The [multi-domain trial](../platform-factory/docs/releases/adoption-candidate/README.md) uses different organizations, teams and workloads. Rehearsal identities and plans confer no authority to deploy.
 
-| Declaration | Cluster | Platform and domain project suffixes | Private settings Secret |
-| --- | --- | --- | --- |
-| [Development](apps/files/dev.json) | `dev-primary` | `-dev-platform`, `-dev-orders` | `environment-settings` |
-| [Staging](apps/files/staging.json) | `staging-primary` | `-staging-platform`, `-staging-orders` | `environment-settings-staging` |
+| Declaration | Cluster | Project suffixes | Mode |
+|---|---|---|---|
+| [Development](apps/files/dev.json) | `dev-primary` | `-dev-platform`, `-dev-<domain>` | Bootstrap disabled by default |
+| [Staging](apps/files/staging.json) | `staging-primary` | `-staging-platform`, `-staging-<domain>` | Bootstrap disabled by default |
+| [Production](apps/files/prod.json) | `prod-primary` | `-prod-platform`, `-prod-<domain>` | Offline planning only, no live hooks |
 
-The development and staging installers are disabled after handoff. Config Connector continues to reconcile the cloud resources. The two workload clusters deploy independently from their respective release files. For a fresh installation, set up one environment at a time using the steps below.
+## Installation inputs
 
-## From environment to release
-
-The [installer](apps/files/child.py) writes an Argo CD Application called `workload-root` into each cluster. Both roots read `platform-config/fleet/dev` on main. Staging supplies `values-staging.yaml` so it has its own release list. A change to the shared chart can affect both clusters. Release one workload through [platform-config](https://github.com/platform-factory/platform-config/tree/main/fleet), without rerunning the installer.
-
-The pilot pins one Orders domain. The [first installation record](https://github.com/platform-factory/platform-factory/blob/main/docs/build-log/development-pilot.md) describes the billing correction, the temporary reservation and the later Shared VPC attachment. Check the live project and network before treating a domain as ready for data.
+- The protected registry reader resolves each approved workload with `registry.ownership.resolve` in platform-domains. Use one reviewed Git revision. Supply the `registry` object in the private settings for this environment. It contains the lowercase adopter `gitOwner`, the immutable registry `revision`, the selected domain records in `domains` and their resolved workload rows in `bindings`. Each included domain must authorize the requested environment. An explicit empty binding list enrolls no workloads.
+- Set `domainRevision` to that revision and `registryDigest` to the SHA-256 of the entire registry object serialized with `json.dumps(snapshot, sort_keys=True, separators=(",", ":"))`. The reviewed environment declaration and the private settings must agree. A checksum can detect changes. Independent approval and an authenticated registry read are separate requirements. Never derive privileges from a proposed workload.
+- The Terraform root passes its organization to management. The writer and installer require that same organization in private settings. Set `fleetRevision` in those settings to the full reviewed commit of the adopter’s platform-config. The child root points to that repository at that revision and uses manual synchronization. Each environment selects its corresponding values file. New installations start empty. Authenticate private reads separately before any approved live sync.
+- To prepare an offline production request, use a local copy of the production declaration with `enabled: true`, `bootstrap: false` and `planOnly: true`. Provide the two reviewed registry pins and production-specific settings. Use the existing `plan.py render` command with `--environment PATH` and the intended management identity variables. Keep outputs private. Production installation and publishing remain disabled.
+- Use the adopter configuration on new installations. The new handoff changes the root source contract. Leave historical installations retired and plan a separate migration with effective access readback. The reference region, zone, cluster shape and installer chart version still apply.
 
 ## Initial installation
 
@@ -26,9 +27,9 @@ Start with `bootstrap` set to `false` in both declarations. The chart installs t
 ### Authority and private settings
 
 - Bind only the namespaced controller in `cnrm-system` to the management Config Connector identity. It needs project creation and [Shared VPC administration](https://docs.cloud.google.com/vpc/docs/provisioning-shared-vpc) on an isolated folder, billing linkage on the chosen account, and the necessary service usage, IAM, network, node identity and GKE permissions in the new projects. Check effective grants after creation. [Project creator ownership](https://docs.cloud.google.com/resource-manager/docs/access-control-proj) can confer wider access than needed. Review those grants independently.
-- Verify both derived project IDs are unused before a new installation. Config Connector can acquire existing resources by name. Reserve the network ranges in the declaration. The planner checks them against the peer environment and management defaults. Check routes to other connected networks independently.
-- Make a separate copy of [settings.example.json](settings.example.json) per environment at a private absolute path outside Git. Supply the billing ID, numeric folder ID as a string, project prefix, `enabled: true` and a UTC `installerExpiresAt` within six hours, formatted like `2026-12-13T17:00:00Z`. Development accepts a 3–15 character prefix. Staging requires 3–13 characters and the additional field `"environment": "staging"`. An omitted environment means development. The reserved-project shortcut applies only to development.
-- Use the [existing Google Group guide](docs/domain-groups.md) for team access. Keep `groups` empty for a pilot without human access. To enable it at the outset, map `orders-engineering` to the approved group email after setting up Google Groups for GKE. The role bindings permit cluster discovery, project metrics and namespace observation. An email address alone cannot verify membership.
+- Verify every derived project ID are unused before a new installation. Config Connector can acquire existing resources by name. Reserve the network ranges in the declaration. The planner checks them against the peer environment and management defaults. Check routes to other connected networks independently.
+- Make a separate copy of [settings.example.json](settings.example.json) per environment at a private absolute path outside Git. Supply the billing ID, numeric folder ID as a string, project prefix, `enabled: true` and a UTC `installerExpiresAt` within six hours, formatted like `2026-12-13T17:00:00Z`. Development accepts a 3–15 character prefix. All generated project IDs must fit in 30 characters. Staging requires 3–13 characters and the additional field `"environment": "staging"`. An omitted environment means development. The reserved-project shortcut applies only to development.
+- Use the [existing Google Group guide](docs/domain-groups.md) for team access. Keep `groups` empty for a pilot without human access. To enable it at the outset, map each selected owner group to its approved primary email after setting up Google Groups for GKE. The role bindings permit cluster discovery, project metrics and namespace observation. An email address alone cannot verify membership.
 - Use the verified management context and the command for the chosen environment. The script checks the target before installing the Secret in `environments`. Never add keys, tokens or passwords. Treat rendered plans as private.
 
 ```sh
@@ -45,8 +46,8 @@ Review a change setting **both** `enabled` and `bootstrap` to `true` in the inte
 The Python jobs use pinned image digests and download checksum-verified Helm, kubectl and Argo CD chart archives. Permit HTTPS access to Google APIs, Docker Hub, dl.k8s.io, get.helm.sh and GitHub including release assets. Workload nodes can reach upstream images through NAT.
 
 1. The writer creates Config Connector objects in dependency order and waits for each generation to report Ready. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
-2. The installer compares the observed cluster endpoint with the GKE API. It uses a short-lived metadata token and a temporary kubeconfig. It refuses a foreign installation and waits for the child root to sync. Both environments use the same management service accounts. The conditional installer grant applies to the selected platform project. Schedule separate windows to avoid overlapping access.
-3. Check `environment-writer-staging` and `child-installer-staging` in the management `environments` namespace. For development, use the `-dev` suffix. Confirm the VPC attachment, cluster identity, child `argocd/workload-root`, Orders project and namespace independently. Inspect only redacted status details. There is no automatic rollback of cloud objects.
+2. The installer compares the observed cluster endpoint with the GKE API. It uses a short-lived metadata token and a temporary kubeconfig. It refuses a foreign installation and verifies the installed source and paused sync setting. Complete an independently authorized manual sync and check the actual deployed revision and health. Both environments use the same management service accounts. The conditional installer grant applies to the selected platform project. Schedule separate windows to avoid overlapping access.
+3. Check `environment-writer-staging` and `child-installer-staging` in the management `environments` namespace. For development, use the `-dev` suffix. Confirm the VPC attachment, cluster identity, child `argocd/workload-root`, each domain project and namespace independently. Inspect only redacted status details. There is no automatic rollback of cloud objects.
 4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. The child continues deploying locally. With both installers retired, verify that the `child-installer` and `environment-writer` Roles have empty rules.
 5. The conditional installer grant expires at its original cutoff. To revoke it early, verify the completed job, project, service account and exact condition. Retire only the matching Config Connector IAMPolicyMember with its existing abandon policy, then remove that exact conditional IAM binding. Check that the installer has no remaining Container Admin binding in the child project.
 
@@ -67,7 +68,7 @@ python3 -m unittest discover -s tests -v
 python3 tests/check_schemas.py
 ```
 
-The second command fetches and verifies 13 [upstream CRDs](https://github.com/GoogleCloudPlatform/k8s-config-connector/tree/e054b6f9780990ef3e60aa0cd17be8fa964cfdc0/config/crds/resources) and compares the pinned Orders file. For offline structural checks supply `--cache DIRECTORY` with the files in [schema-sha256.json](tests/schema-sha256.json). Neither test needs credentials or writes to a cluster. Generated fixtures contain synthetic project and billing IDs.
+The second command fetches and verifies 13 [upstream CRDs](https://github.com/GoogleCloudPlatform/k8s-config-connector/tree/e054b6f9780990ef3e60aa0cd17be8fa964cfdc0/config/crds/resources) against the generated resources. For offline structural checks supply `--cache DIRECTORY` with the files in [schema-sha256.json](tests/schema-sha256.json). Neither test needs credentials or writes to a cluster. Generated fixtures contain synthetic project and billing IDs.
 
 ### Private test with a reserved Orders project
 

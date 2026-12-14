@@ -11,14 +11,19 @@ sys.path[:0] = [
     str(ROOT.parent / "platform-config/fleet/tests"),
 ]
 from check import registration, render, select
-from plan import bind_owners, check, child_values
+from plan import bind_owners, check
 from registry.trial import sample
 
 bindings = sample()
-child = child_values({"projectPrefix": "example", "groups": {}})
-child["approvedDomains"].append(
-    {"name": "returns", "projectId": "example-dev-returns", "ready": True}
-)
+child = {
+    "gitOwner": "example-enterprise",
+    "environment": "development",
+    "platformProjectId": "example-dev-platform",
+    "approvedDomains": [
+        {"name": b["domain"], "projectId": "example-dev-" + b["domain"], "ready": True}
+        for b in bindings
+    ],
+}
 proposed = bind_owners(child, bindings)
 releases = [
     registration(b["name"], b["profile"], b["repositoryId"], b["domain"])

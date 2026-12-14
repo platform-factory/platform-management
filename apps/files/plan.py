@@ -6,14 +6,25 @@ import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
 import re
+from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-PIN = "0e32864c31679ce1bf2705de9f16ec15c5934591"
-ORDER_HASH = "0ab14565a6a5b0523c893afb9cf52f1d434d6fb2d3dbaa1f678c69ada8943944"
 NS = "environments"
-TARGETS = {"development": "dev", "staging": "staging"}
+TARGETS = {"development": "dev", "staging": "staging", "production": "prod"}
+RESERVED = {
+    "platform",
+    "argocd",
+    "default",
+    "environments",
+    "kyverno",
+    "gateways",
+    "edge",
+    "monitoring",
+    "observability",
+    "configconnector-operator-system",
+    "cert-manager",
+}
 MANAGEMENT_RANGES = ("10.240.0.0/24", "10.241.0.0/19", "10.242.0.0/22", "172.30.255.240/28")
 PRIVATE_RANGES = tuple(
     map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -62,6 +73,108 @@ def environment(cfg):
     return name
 
 
+def pin(value):
+    return isinstance(value, str) and re.fullmatch("[0-9a-f]{40}", value) and value != "0" * 40
+
+
+def slug(value, limit=40):
+    return (
+        isinstance(value, str)
+        and len(value) <= limit
+        and re.fullmatch("[a-z][a-z0-9]*(?:-[a-z0-9]+)*", value)
+    )
+
+
+def registry_digest(snapshot):
+    data = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def registrations(snapshot, target):
+    """Validate a protected reader's snapshot. Jobs need no GitHub credentials or YAML parser."""
+    check(
+        isinstance(snapshot, dict)
+        and set(snapshot) == {"gitOwner", "revision", "domains", "bindings"},
+        "expected a registry snapshot",
+    )
+    owner = snapshot["gitOwner"]
+    check(slug(owner, 39) and owner != "platform-factory", "required adopter Git owner")
+    check(pin(snapshot["revision"]), "immutable registry revision required")
+    check(isinstance(snapshot["domains"], list) and snapshot["domains"], "empty domain list")
+    by_name = {}
+    for row in snapshot["domains"]:
+        check(
+            isinstance(row, dict) and set(row) == {"name", "ownerGroup", "environments"},
+            "invalid domain declaration",
+        )
+        name, envs = row["name"], row["environments"]
+        check(
+            slug(name)
+            and not name.startswith(("kube-", "gke-", "cnrm-", "istio-", "kgateway-", "platform-"))
+            and name not in RESERVED
+            and name not in by_name,
+            "invalid, duplicate or reserved domain",
+        )
+        check(slug(row["ownerGroup"], 63), "invalid owner group")
+        check(
+            isinstance(envs, list)
+            and envs
+            and all(isinstance(e, str) and e in TARGETS for e in envs)
+            and len(set(envs)) == len(envs)
+            and target in envs,
+            "domain not approved for environment",
+        )
+        by_name[name] = row
+    check(isinstance(snapshot["bindings"], list), "expected workload bindings")
+    names, numbers = set(), set()
+    for binding in snapshot["bindings"]:
+        check(
+            isinstance(binding, dict)
+            and set(binding)
+            == {
+                "domain",
+                "name",
+                "profile",
+                "repository",
+                "repositoryId",
+                "ownerGroup",
+                "reviewTeam",
+                "environments",
+                "registryRevision",
+                "registrationRevision",
+            },
+            "invalid workload binding",
+        )
+        domain, name, number = binding["domain"], binding["name"], binding["repositoryId"]
+        check(
+            isinstance(domain, str)
+            and domain in by_name
+            and all(binding[k] == by_name[domain][k] for k in ("ownerGroup", "environments"))
+            and slug(binding["reviewTeam"], 63),
+            "unapproved workload owner or environment",
+        )
+        check(
+            slug(name)
+            and name not in (domain, "default")
+            and len(domain + "-" + name) <= 63
+            and binding["profile"] in ("http", "worker", "job", "cronjob")
+            and binding["repository"] == f"{owner}/{name}"
+            and isinstance(number, str)
+            and re.fullmatch("[1-9][0-9]{0,18}", number)
+            and name not in names
+            and number not in numbers,
+            "invalid or conflicting workload identity",
+        )
+        check(
+            binding["registryRevision"] == snapshot["revision"]
+            and pin(binding["registrationRevision"]),
+            "unexpected workload revision",
+        )
+        names.add(name)
+        numbers.add(number)
+    return sorted(by_name.values(), key=lambda d: d["name"])
+
+
 def validate(cfg, now=None, active=True):
     check(
         set(cfg) - {"reserveOrdersOnly", "environment"}
@@ -72,6 +185,8 @@ def validate(cfg, now=None, active=True):
             "projectPrefix",
             "groups",
             "installerExpiresAt",
+            "registry",
+            "fleetRevision",
         },
         "unexpected or missing setting",
     )
@@ -85,17 +200,27 @@ def validate(cfg, now=None, active=True):
         re.fullmatch(r"[a-z][a-z0-9-]{1,13}[a-z0-9]", cfg["projectPrefix"]),
         "invalid project prefix",
     )
+    check(pin(cfg["fleetRevision"]), "immutable fleet revision required")
+    domains = registrations(cfg["registry"], environment(cfg))
     check(
-        isinstance(cfg["groups"], dict) and set(cfg["groups"]) <= {"orders-engineering"},
-        "expected optional orders-engineering mapping",
+        isinstance(cfg["groups"], dict)
+        and set(cfg["groups"]) <= {d["ownerGroup"] for d in domains},
+        "unknown domain group mapping",
     )
     reserve = cfg.get("reserveOrdersOnly", False)
     check(isinstance(reserve, bool), "reserveOrdersOnly must be a boolean")
-    check(not reserve or environment(cfg) == "development", "reservation is development only")
+    check(
+        not reserve
+        or (
+            environment(cfg) == "development"
+            and [d["name"] for d in domains] == ["orders"]
+            and not cfg["registry"]["bindings"]
+        ),
+        "reservation is only supported for the original development fixture",
+    )
     check(all(len(p) <= 30 for p in project_ids(cfg)), "project ID exceeds 30 characters")
     check(not reserve or not cfg["groups"], "reserved project cannot grant team access")
-    if cfg["groups"]:
-        address = cfg["groups"]["orders-engineering"]
+    for address in cfg["groups"].values():
         check(
             isinstance(address, str)
             and len(address) <= 254
@@ -112,10 +237,14 @@ def validate(cfg, now=None, active=True):
             address.partition("@")[0].partition("+")[0] != "gke-security-groups",
             "bind the domain group, never the GKE security parent",
         )
-    until = dt.datetime.strptime(cfg["installerExpiresAt"], "%Y-%m-%dT%H:%M:%SZ").replace(
-        tzinfo=dt.timezone.utc
+    check(
+        len({a.split("@")[1] for a in cfg["groups"].values()}) <= 1,
+        "group mappings need one security parent domain",
     )
-    now = now or dt.datetime.now(dt.timezone.utc)
+    until = dt.datetime.strptime(cfg["installerExpiresAt"], "%Y-%m-%dT%H:%M:%SZ").replace(
+        tzinfo=dt.UTC
+    )
+    now = now or dt.datetime.now(dt.UTC)
     if active:
         check(
             now < until <= now + dt.timedelta(hours=6),
@@ -123,20 +252,22 @@ def validate(cfg, now=None, active=True):
         )
 
 
-def approved(env, raw_domain):
+def approved(env, snapshot):
+    registrations(snapshot, env["environment"])
     check(
-        env["domainRevision"] == PIN and hashlib.sha256(raw_domain).hexdigest() == ORDER_HASH,
+        env.get("domainRevision") == snapshot["revision"]
+        and env.get("registryDigest") == registry_digest(snapshot),
         "domain declaration differs from approved registration",
     )
-    check(env["enabled"] is True and env["bootstrap"] is True, "bootstrap disabled in Git")
     name = env["environment"]
+    if name == "production":
+        check(
+            env["enabled"] is True and env["bootstrap"] is False and env.get("planOnly") is True,
+            "production supports planning only",
+        )
+    else:
+        check(env["enabled"] is True and env["bootstrap"] is True, "bootstrap disabled in Git")
     check(name in TARGETS and env["cluster"] == TARGETS[name] + "-primary", "unapproved target")
-    # Accept only the reviewed, pinned registration format. No YAML library in the Jobs.
-    match = re.fullmatch(
-        rb"name: orders\nownerGroup: orders-engineering\nenvironments: \[([a-z, ]+)\]\n?",
-        raw_domain,
-    )
-    check(match and name in match[1].decode().split(", "), "Orders not approved for environment")
     check(env["region"] == "us-central1" and env["zone"] == "us-central1-a", "unapproved location")
     check(set(env["ranges"]) == {"master", "pods", "services", "nodes"}, "incomplete network")
     reserved = [ipaddress.IPv4Network(x) for x in MANAGEMENT_RANGES]
@@ -178,7 +309,8 @@ def resource(kind, name, spec=None, project=None, annotations=None):
 
 def project_ids(cfg):
     prefix = cfg["projectPrefix"] + "-" + TARGETS[environment(cfg)] + "-"
-    return prefix + "platform", prefix + "orders"
+    domains = registrations(cfg["registry"], environment(cfg))
+    return (prefix + "platform", *(prefix + d["name"] for d in domains))
 
 
 def bind_owners(values, bindings):
@@ -190,54 +322,78 @@ def bind_owners(values, bindings):
     groups = {}
     for approved_domain in values["approvedDomains"]:
         domain = approved_domain["name"]
-        check(domain not in groups and approved_domain["ready"] is True,
-              "domain not ready or duplicated")
-        check("groupEmail" not in approved_domain or approved_domain.get("ownerGroup"),
-              "verify retained group ownership before migration")
+        check(
+            domain not in groups and approved_domain["ready"] is True,
+            "domain not ready or duplicated",
+        )
+        check(
+            "groupEmail" not in approved_domain or approved_domain.get("ownerGroup"),
+            "verify retained group ownership before migration",
+        )
         groups[domain] = dict(approved_domain, bindings=[])
     names, ids, pins = set(), set(), set()
     for binding in bindings:
         domain = binding["domain"]
         name, number = binding["name"], binding["repositoryId"]
-        check(domain in groups and values["environment"] in binding["environments"],
-              "unapproved registration target")
+        check(
+            domain in groups and values["environment"] in binding["environments"],
+            "unapproved registration target",
+        )
         row = groups[domain]
-        check(name not in names and number not in ids
-              and re.fullmatch(r"[1-9][0-9]{0,19}", number)
-              and binding["repository"].split("/")[1:] == [name],
-              "conflicting repository binding")
-        check(re.fullmatch(r"[a-z][a-z0-9-]{0,62}", binding["ownerGroup"])
-              and row.get("ownerGroup", binding["ownerGroup"]) == binding["ownerGroup"],
-              "owner migration required")
+        check(
+            name not in names
+            and number not in ids
+            and re.fullmatch(r"[1-9][0-9]{0,19}", number)
+            and binding["repository"].split("/")[1:] == [name],
+            "conflicting repository binding",
+        )
+        check(
+            re.fullmatch(r"[a-z][a-z0-9-]{0,62}", binding["ownerGroup"])
+            and row.get("ownerGroup", binding["ownerGroup"]) == binding["ownerGroup"],
+            "owner migration required",
+        )
         pins.add(binding["registryRevision"])
-        check(len(pins) == 1 and re.fullmatch("[a-f0-9]{40}", binding["registryRevision"]),
-              "expected a single registry snapshot")
+        check(
+            len(pins) == 1 and re.fullmatch("[a-f0-9]{40}", binding["registryRevision"]),
+            "expected a single registry snapshot",
+        )
         names.add(name)
         ids.add(number)
         row["ownerGroup"] = binding["ownerGroup"]
-        row["bindings"].append({key: binding[key] for key in
-                                ("name", "repository", "repositoryId", "profile",
-                                 "registryRevision", "registrationRevision")})
+        row["bindings"].append(
+            {
+                key: binding[key]
+                for key in (
+                    "name",
+                    "repository",
+                    "repositoryId",
+                    "profile",
+                    "registryRevision",
+                    "registrationRevision",
+                )
+            }
+        )
     check(all(row.get("ownerGroup") for row in groups.values()), "missing owner")
     return dict(values, approvedDomains=list(groups.values()))
 
 
-def child_values(cfg, bindings=None):
-    host, domain = project_ids(cfg)
-    raw = (HERE / "orders.yaml").read_bytes()
-    check(hashlib.sha256(raw).hexdigest() == ORDER_HASH, "unverified Orders identity")
-    owner = re.search(rb"^ownerGroup: ([a-z0-9-]+)$", raw, re.MULTILINE)[1].decode()
-    registration = {"name": "orders", "projectId": domain, "ready": True}
-    if bindings is not None:
-        registration["ownerGroup"] = owner
-    if cfg["groups"]:
-        registration["groupEmail"] = cfg["groups"][owner]
+def child_values(cfg):
+    host, *projects = project_ids(cfg)
+    snapshot = cfg["registry"]
+    domains = []
+    for row, project in zip(registrations(snapshot, environment(cfg)), projects, strict=True):
+        owner = row["ownerGroup"]
+        entry = {"name": row["name"], "projectId": project, "ready": True, "ownerGroup": owner}
+        if owner in cfg["groups"]:
+            entry["groupEmail"] = cfg["groups"][owner]
+        domains.append(entry)
     values = {
         "environment": environment(cfg),
         "platformProjectId": host,
-        "approvedDomains": [registration],
+        "gitOwner": snapshot["gitOwner"],
+        "approvedDomains": domains,
     }
-    return values if bindings is None else bind_owners(values, bindings)
+    return bind_owners(values, snapshot["bindings"])
 
 
 def validate_bootstrap(cfg, env, installer_email, management_project):
@@ -249,10 +405,9 @@ def validate_bootstrap(cfg, env, installer_email, management_project):
             and management_project == cfg["projectPrefix"] + "-mgmt",
             "wrong management target or project prefix",
         )
-    approved(env, (HERE / "orders.yaml").read_bytes())
-    host, orders = project_ids(cfg)
+    approved(env, cfg["registry"])
     check(
-        management_project not in (host, orders)
+        management_project not in project_ids(cfg)
         and installer_email == f"pf-child-installer@{management_project}.iam.gserviceaccount.com",
         "invalid management or installer identity",
     )
@@ -260,11 +415,12 @@ def validate_bootstrap(cfg, env, installer_email, management_project):
 
 def batches(cfg, env, installer_email, management_project):
     validate_bootstrap(cfg, env, installer_email, management_project)
-    host, orders = project_ids(cfg)
+    host, *projects = project_ids(cfg)
     slug = TARGETS[environment(cfg)]
     region, zone, ranges = env["region"], env["zone"], env["ranges"]
     reserve = cfg.get("reserveOrdersOnly", False)
-    ids = [host, orders]
+    ids = [host, *projects]
+    domains = child_values(cfg)["approvedDomains"]
     billed = [host] if reserve else ids
 
     def host_object(kind, name, spec):
@@ -324,7 +480,7 @@ def batches(cfg, env, installer_email, management_project):
     yield (
         "apis",
         services(host, shared + ["container", "servicenetworking"])
-        + ([] if reserve else services(orders, shared)),
+        + [api for project in billed[1:] for api in services(project, shared)],
     )
     yield "shared-vpc-host", [host_object("ComputeSharedVPCHostProject", f"{slug}-host", None)]
     network = {"name": f"{slug}-vpc"}
@@ -349,9 +505,10 @@ def batches(cfg, env, installer_email, management_project):
             else [
                 host_object(
                     "ComputeSharedVPCServiceProject",
-                    f"{slug}-orders",
-                    {"projectRef": {"name": orders}, "deletionPolicy": "ABANDON"},
-                ),
+                    f"{slug}-{domain['name']}",
+                    {"projectRef": {"name": domain["projectId"]}, "deletionPolicy": "ABANDON"},
+                )
+                for domain in domains
             ]
         ),
     )
@@ -365,11 +522,15 @@ def batches(cfg, env, installer_email, management_project):
         ),
         grant(host, f"{slug}-node-pull", "serviceAccount:" + node_email, "artifactregistry.reader"),
     ]
-    if cfg["groups"]:
-        group = "group:" + cfg["groups"]["orders-engineering"]
+    for domain in domains:
+        if "groupEmail" not in domain:
+            continue
+        group = "group:" + domain["groupEmail"]
+        # Existing pilot object names are part of the create-only writer's replay contract.
+        key = slug if domain["name"] == "orders" else f"{slug}-{domain['name']}"
         access += [
-            grant(host, f"{slug}-group-discovery", group, "container.clusterViewer"),
-            grant(orders, f"{slug}-group-metrics", group, "monitoring.viewer"),
+            grant(host, f"{key}-group-discovery", group, "container.clusterViewer"),
+            grant(domain["projectId"], f"{key}-group-metrics", group, "monitoring.viewer"),
         ]
     yield (
         "network",
@@ -454,7 +615,7 @@ def batches(cfg, env, installer_email, management_project):
         "workloadIdentityConfig": {"workloadPool": host + ".svc.id.goog"},
     }
     if cfg["groups"]:
-        dns = group.split("@")[1]
+        dns = next(iter(cfg["groups"].values())).split("@")[1]
         cluster["authenticatorGroupsConfig"] = {"securityGroup": "gke-security-groups@" + dns}
     yield (
         "cluster",
@@ -489,6 +650,9 @@ def batches(cfg, env, installer_email, management_project):
             )
         ],
     )
+    if environment(cfg) == "production":
+        # This target is a plan, with neither a bootstrap hook nor an installer grant.
+        return
     cutoff = cfg["installerExpiresAt"]
     suffix = hashlib.sha256(cutoff.encode()).hexdigest()[:10]
     yield (
