@@ -12,7 +12,7 @@ sys.path[:0] = [
     str(HERE.parents[1] / "platform-policies"),
 ]
 from custody import Vault
-from evaluator.records import instant
+from evaluator.records import instant, digest
 from reconcile import Reconciler, watch
 from tests.test_cases import NOW, scenario
 
@@ -154,7 +154,7 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(len(self.seen), len(attempted))
 
     def test_missed_snapshot_and_scheduled_obligation(self):
-        self.worker.tick([scenario(19)], [], at=NOW)
+        initial = self.worker.tick([scenario(19)], [], at=NOW)[0]
         stop, wake = Event(), Event()
         errors = []
 
@@ -175,6 +175,14 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(
             {r["action"] for r in self.seen.values()},
             {"notify", "block-and-notify", "remediate"},
+        )
+        event_id = digest(
+            [initial["exception"], initial["target"], initial["expiresAt"]]
+        )
+        audited = self.vault.read(digest(["scheduled-expiry", event_id]))
+        self.assertEqual(
+            (audited["target"], audited["outcome"], audited["at"]),
+            (initial["target"], "expired", END),
         )
         self.worker.tick([scenario(20)], [], at=END)
         delivered = []

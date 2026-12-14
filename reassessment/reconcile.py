@@ -181,6 +181,20 @@ class Reconciler:
             for subject, grant_id, deadline, owner, action, event_id in db.execute(
                 "SELECT * FROM expiries WHERE deadline<=?", (at,)
             ).fetchall():
+                audits.append(
+                    record(
+                        "exception",
+                        digest(["scheduled-expiry", event_id]),
+                        at,
+                        "reconciler",
+                        subject,
+                        "expired",
+                        reason="snapshot_unavailable",
+                        ownerGroup=owner,
+                        exceptionId=grant_id,
+                        expiresAt=deadline,
+                    )
+                )
                 enqueue(action, subject, owner, event_id, exceptionId=grant_id)
                 observe(subject, "exception_expired", owner, event_id)
                 db.execute("DELETE FROM expiries WHERE target=?", (subject,))
