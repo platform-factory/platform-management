@@ -36,7 +36,10 @@ def settings():
 
 
 def env(slug="dev"):
-    return dict(plan.load(plan.HERE / (slug + ".json")), enabled=True, bootstrap=True)
+    # Use the synthetic management identity here. test_target covers the scoped path.
+    target = dict(plan.load(plan.HERE / (slug + ".json")), enabled=True, bootstrap=True)
+    target.pop("managementTarget", None)
+    return target
 
 
 def resources(cfg, target=None):
