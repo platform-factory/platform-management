@@ -91,6 +91,11 @@ class Delivery(unittest.TestCase):
                 self.assertNotEqual(self.recover(moved, "development").returncode, 0)
         for change in (
             {"domain": "platform-sealed-secrets"},
+            {"domain": "kyverno"},
+            {"domain": "cert-manager"},
+            {"domain": "edge"},
+            {"domain": "istio-system"},
+            {"domain": "kgateway-test"},
             {"secret": "controller-key"},
             {"secret": "batch-app"},
             {"environment": "staging"},
@@ -115,3 +120,7 @@ class Delivery(unittest.TestCase):
         self.assertEqual(rows[1]["secretNames"], ["batch-app"])
         with self.assertRaises(PermissionError):
             declarations(values, [dict(self.assignment, domain="returns")])
+        reserved = deepcopy(values)
+        reserved["approvedDomains"][0]["name"] = "cert-manager"
+        with self.assertRaises(PermissionError):
+            declarations(reserved, [dict(self.assignment, domain="cert-manager")])

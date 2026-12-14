@@ -39,6 +39,8 @@ A nonzero pending count requires attention. An outage of the dispatcher itself n
 
 ## Receive generated alert rules
 
+The router stores a validated batch in one transaction before delivery. A failed receiver leaves its own page pending while the other teams still receive theirs. Retry the original batch on a delivery error. Previously confirmed deliveries are skipped. Run `tick` independently to retry every pending page and escalate missed acknowledgements.
+
 Run `bash check.sh` for the full local example. It generates the trusted inventory from two registrations, runs promtool against [sample time series](examples/alert-tests.yml), and verifies exporter failures, audit delivery errors, a missing authentication receipt and resolution. It also ingests [a synthetic Alertmanager v4 webhook](examples/alerts.json) and dispatches to disposable receivers with simulated acknowledgements. Reuse the generated JSON rule file from the command above for just the webhook demonstration.
 
 ```sh

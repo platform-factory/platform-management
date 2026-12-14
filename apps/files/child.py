@@ -3,18 +3,25 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import time
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import runner
-from plan import check, child_values, environment, project_ids, resource, validate_bootstrap
+from plan import (
+    check,
+    child_values,
+    environment,
+    project_ids,
+    resource,
+    validate_bootstrap,
+)
 
 ARTIFACTS = {
     "kubectl": (
@@ -36,7 +43,15 @@ if obj.status ~= nil and obj.status.health ~= nil then
   if obj.status.sync == nil or obj.status.sync.status ~= "Synced" then return h end
   if obj.spec.source and obj.spec.source.targetRevision ~= "main" and
      obj.status.sync.revision ~= obj.spec.source.targetRevision then return h end
-  if obj.status.operationState and obj.status.operationState.phase == "Running" then return h end
+  if obj.operation ~= nil then return h end
+  if obj.status.operationState and obj.status.operationState.phase ~= "Succeeded" then
+    local phase = obj.status.operationState.phase
+    if phase == "Failed" or phase == "Error" then
+      h.status = "Degraded"
+      h.message = "Child synchronization failed"
+    end
+    return h
+  end
   h.status = obj.status.health.status or "Progressing"
   h.message = obj.status.health.message or ""
 end

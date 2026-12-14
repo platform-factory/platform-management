@@ -135,3 +135,94 @@ class SchedulerTest(unittest.TestCase):
         router.ack(key, channel, END)
         self.assertEqual(router.resolve(key, LATE), 0)
         self.assertEqual(deliveries[-1], ("duty", key, "resolved"))
+
+    def test_failed_delivery_does_not_roll_back_receipts_or_starve_closure(self):
+        self.worker.tick([scenario(20)], [self.grant], at=END)
+        attempted = []
+
+        def reject_notification(event):
+            attempted.append(event["action"])
+            if event["action"] == "notify":
+                raise OSError
+            return self.receive(event)
+
+        with self.assertRaises(OSError):
+            self.worker.drain(reject_notification)
+        self.assertEqual(attempted[0], "close-session")
+        self.assertIn("block-and-notify", attempted)
+        self.assertEqual(Reconciler(self.db, self.vault).drain(self.receive), 1)
+        self.assertEqual(len(self.seen), len(attempted))
+
+    def test_missed_snapshot_and_scheduled_obligation(self):
+        self.worker.tick([scenario(19)], [], at=NOW)
+        stop, wake = Event(), Event()
+        errors = []
+
+        def unavailable():
+            stop.set()
+            raise OSError("offline")
+
+        watch(
+            Reconciler(self.db, self.vault),
+            unavailable,
+            self.receive,
+            wake,
+            stop,
+            clock=lambda: instant(END),
+            on_error=errors.append,
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(
+            {r["action"] for r in self.seen.values()},
+            {"notify", "block-and-notify", "remediate"},
+        )
+        self.worker.tick([scenario(20)], [], at=END)
+        delivered = []
+        self.worker.drain(lambda e: delivered.append(e) or self.receive(e))
+        self.assertEqual(delivered, [])
+        self.assertEqual(
+            sum(r["action"] == "block-and-notify" for r in self.seen.values()), 1
+        )
+
+    def test_malformed_grant_does_not_suppress_another_closure(self):
+        with self.assertRaises(ValueError):
+            self.worker.tick(
+                [], [{}, self.grant, dict(self.grant, expiresAt=None)], at=END
+            )
+        self.assertEqual(self.worker.drain(self.receive), 1)
+        self.assertEqual(next(iter(self.seen.values()))["action"], "close-session")
+
+    def test_session_expiry_survives_inventory_and_audit_outage(self):
+        self.worker.tick([], [self.grant], at=NOW)
+        from unittest.mock import patch
+
+        with patch.object(self.vault, "append", side_effect=OSError) as broken:
+            with self.assertRaises(OSError):
+                self.worker.tick([], [], at=END)
+            key = broken.call_args.args[0]["event_id"]
+        restarted = Reconciler(self.db, self.vault)
+        self.assertEqual(restarted.drain(self.receive), 1)
+        restarted.tick([], [], at=LATE)
+        self.assertEqual(self.vault.read(key)["outcome"], "revoke")
+        self.assertEqual(restarted.drain(self.receive), 0)
+
+    def test_invalid_snapshot_does_not_block_known_session_deadline(self):
+        self.worker.tick([], [self.grant], at=NOW)
+        stop, wake = Event(), Event()
+        errors = []
+
+        def malformed():
+            stop.set()
+            return None, []
+
+        watch(
+            self.worker,
+            malformed,
+            self.receive,
+            wake,
+            stop,
+            clock=lambda: instant(END),
+            on_error=errors.append,
+        )
+        self.assertEqual(len(errors), 1)
+        self.assertEqual([e["action"] for e in self.seen.values()], ["close-session"])

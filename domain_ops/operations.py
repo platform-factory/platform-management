@@ -193,6 +193,7 @@ class Sessions:
         self.access = elevations.access
         self.elevations, self.assigned, self.launch = elevations, assigned, launch
         self.active = {}
+        self.closing = {}
         self.lock = RLock()
 
     def _deadline(self, actor, domain, workload, grant, read):
@@ -215,7 +216,10 @@ class Sessions:
 
     def start(self, actor, domain, workload, grant, read=None):
         with self.lock:
-            require(grant not in self.active, "duplicate_session")
+            require(
+                grant not in self.active and grant not in self.closing,
+                "duplicate_session",
+            )
             try:
                 end = self._deadline(actor, domain, workload, grant, read)
                 self.access.audit(
@@ -242,30 +246,51 @@ class Sessions:
                     expiresAt=end,
                 )
             except Exception:  # noqa: BLE001 - fail closed on provider or audit outage
-                self._stop(grant)
+                self._stop([grant])
                 self.access.audit(actor, domain, workload, "execute", "denied")
                 raise PermissionError("execution_refused") from None
 
-    def _stop(self, grant):
-        if grant in self.active:
-            args, session = self.active[grant]
-            session.close()
-            self.access.audit(*args[:3], "execute", "closed", reviewId=grant)
-            del self.active[grant]
+    def _stop(self, grants):
+        """Attempt every closure before reporting a transport or audit outage."""
+        for grant in grants:
+            if grant in self.active:
+                self.closing[grant] = self.active.pop(grant)
+        for grant, (args, session) in list(self.closing.items()):
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:  # noqa: BLE001, S112 - signal below without provider text
+                    continue
+                self.closing[grant] = (args, None)
+        for grant, (args, session) in list(self.closing.items()):
+            if session is None:
+                try:
+                    self.access.audit(*args[:3], "execute", "closed", reviewId=grant)
+                except Exception:  # noqa: BLE001, S112 - retain receipt and signal below
+                    continue
+                del self.closing[grant]
+        if self.closing:
+            raise OSError("session_closure_pending")
 
     def recheck(self):
         """Run on startup of each control cycle and on directory/approval updates."""
         with self.lock:
+            stop = []
             for key, (args, _) in list(self.active.items()):
                 try:
                     self._deadline(*args)
                 except Exception:  # noqa: BLE001 - close on failed refresh
-                    self._stop(key)
+                    stop.append(key)
+            self._stop(stop)
 
     def deliver(self, event):
         with self.lock:
             receipt = self.elevations.close(event)
-            for key, (args, _) in list(self.active.items()):
-                if event["target"] in (key, args[4]):
-                    self._stop(key)
+            self._stop(
+                [
+                    key
+                    for key, (args, _) in self.active.items()
+                    if event["target"] in (key, args[4])
+                ]
+            )
             return receipt

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from security.custody import encode
 
-from .access import SLUG, require
+from .access import SLUG, require, workload_scope
 
 
 def declarations(values, approved):
@@ -31,8 +31,7 @@ def declarations(values, approved):
         )
         workload, domain, name = row["workload"], row["domain"], row["secret"]
         require(
-            SLUG.fullmatch(workload)
-            and SLUG.fullmatch(domain)
+            workload_scope(domain, workload)
             and name in {workload + "-app", workload + "-otlp"},
             "secret_scope_mismatch",
         )
@@ -57,11 +56,7 @@ def seal(assignment, data, certificate, trusted_certificates):
     )
     require(
         SLUG.fullmatch(env)
-        and SLUG.fullmatch(domain)
-        and SLUG.fullmatch(workload)
-        and not domain.startswith(("platform-", "kube-", "gke-", "cnrm-"))
-        and domain
-        not in {"default", "observability", "environments", "monitoring", "argocd"}
+        and workload_scope(domain, workload)
         and name in {workload + "-app", workload + "-otlp"},
         "wrong_secret_scope",
     )

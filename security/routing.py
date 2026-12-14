@@ -76,25 +76,44 @@ class Router:
             (key, row["id"], channel, body),
         )
 
-    def _flush(self):
+    def _flush(self, event_ids=None):
         with self._transaction() as db:
             pending = db.execute(
                 "SELECT * FROM deliveries WHERE sent=0 ORDER BY rowid"
             ).fetchall()
+        outstanding = 0
         for task in pending:
+            if event_ids is not None and task["id"] not in event_ids:
+                continue
             try:
                 if self.send(task["channel"], json.loads(task["payload"])) is False:
+                    outstanding += 1
                     continue
             except (OSError, TimeoutError):
+                outstanding += 1
                 continue
             with self._transaction() as db:
                 db.execute("UPDATE deliveries SET sent=1 WHERE key=?", (task["key"],))
+        return outstanding
+
+    def dispatch(self, prepared, at):
+        """Persist a validated batch before contacting any receiver. Retry each page once."""
         with self._transaction() as db:
-            return db.execute(
-                "SELECT count(*) FROM deliveries WHERE sent=0"
-            ).fetchone()[0]
+            for key, (state, rule) in prepared.items():
+                if state == "firing":
+                    self._fire(db, rule["category"], key, rule.get("owner"), at)
+                elif state == "resolved":
+                    self._resolve(db, key, at)
+                else:
+                    raise ValueError("invalid alert state")
+        return self._flush(prepared)
 
     def fire(self, kind, event_id, owner_group, at):
+        with self._transaction() as db:
+            self._fire(db, kind, event_id, owner_group, at)
+        return self._flush({event_id})
+
+    def _fire(self, db, kind, event_id, owner_group, at):
         now = int(utc(at).timestamp())
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,254}", event_id):
             raise ValueError("invalid event ID")
@@ -110,25 +129,23 @@ class Router:
         else:
             raise ValueError("invalid alert classification")
         backup = fallback if primary != fallback else self.config["infrastructure"]
-        with self._transaction() as db:
-            cursor = db.execute(
-                "INSERT OR IGNORE INTO alerts VALUES (?,?,?,?,?,?,?,NULL,NULL,NULL,NULL)",
-                (
-                    event_id,
-                    kind,
-                    owner_group,
-                    primary,
-                    backup,
-                    now,
-                    now + self.config["ackSeconds"],
-                ),
-            )
-            row = db.execute("SELECT * FROM alerts WHERE id=?", (event_id,)).fetchone()
-            if (row["kind"], row["owner"]) != (kind, owner_group):
-                raise ValueError("alert identity conflict")
-            if cursor.rowcount:
-                self._queue(db, row, primary, "firing", at)
-        return self._flush()
+        cursor = db.execute(
+            "INSERT OR IGNORE INTO alerts VALUES (?,?,?,?,?,?,?,NULL,NULL,NULL,NULL)",
+            (
+                event_id,
+                kind,
+                owner_group,
+                primary,
+                backup,
+                now,
+                now + self.config["ackSeconds"],
+            ),
+        )
+        row = db.execute("SELECT * FROM alerts WHERE id=?", (event_id,)).fetchone()
+        if (row["kind"], row["owner"]) != (kind, owner_group):
+            raise ValueError("alert identity conflict")
+        if cursor.rowcount:
+            self._queue(db, row, primary, "firing", at)
 
     def tick(self, at):
         now = int(utc(at).timestamp())
@@ -169,19 +186,20 @@ class Router:
                 db.execute("DELETE FROM deliveries WHERE id=? AND sent=0", (event_id,))
 
     def resolve(self, event_id, at):
-        now = int(utc(at).timestamp())
         with self._transaction() as db:
-            row = db.execute("SELECT * FROM alerts WHERE id=?", (event_id,)).fetchone()
-            if not row or now < (
-                row["acknowledged"] or row["escalated"] or row["opened"]
-            ):
-                raise ValueError("missing alert or stale resolution")
-            if row["resolved"] is None:
-                db.execute("UPDATE alerts SET resolved=? WHERE id=?", (now, event_id))
-                db.execute("DELETE FROM deliveries WHERE id=? AND sent=0", (event_id,))
-                for destination in db.execute(
-                    "SELECT DISTINCT channel FROM deliveries WHERE id=? AND sent=1",
-                    (event_id,),
-                ).fetchall():
-                    self._queue(db, row, destination["channel"], "resolved", at)
-        return self._flush()
+            self._resolve(db, event_id, at)
+        return self._flush({event_id})
+
+    def _resolve(self, db, event_id, at):
+        now = int(utc(at).timestamp())
+        row = db.execute("SELECT * FROM alerts WHERE id=?", (event_id,)).fetchone()
+        if not row or now < (row["acknowledged"] or row["escalated"] or row["opened"]):
+            raise ValueError("missing alert or stale resolution")
+        if row["resolved"] is None:
+            db.execute("UPDATE alerts SET resolved=? WHERE id=?", (now, event_id))
+            db.execute("DELETE FROM deliveries WHERE id=? AND sent=0", (event_id,))
+            for destination in db.execute(
+                "SELECT DISTINCT channel FROM deliveries WHERE id=? AND sent=1",
+                (event_id,),
+            ).fetchall():
+                self._queue(db, row, destination["channel"], "resolved", at)

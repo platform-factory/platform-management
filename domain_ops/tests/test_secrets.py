@@ -105,6 +105,17 @@ class HumanSecrets(Sandbox):
             base64.b64encode(self.token.encode()).decode(), json.dumps(events)
         )
 
+    def test_approval_ending_during_fetch_prevents_release(self):
+        def delayed(*args):
+            response = self.fetch(*args)
+            self.at = T1
+            return response
+
+        self.broker.fetch = delayed
+        with self.assertRaises(PermissionError):
+            self.read()
+        self.assertNotIn(b'"outcome":"released"', self.vault.path.read_bytes())
+
     def test_revocation_and_scoped_override(self):
         self.grants["secret-read-web"]["revoked"] = True
         with self.assertRaises(PermissionError):
@@ -126,6 +137,7 @@ class HumanSecrets(Sandbox):
             self.read(grant_id=None)
 
     def test_namespaced_reader_limits(self):
+        self.assignments[0]["secret"] = "platform-app"
         role, binding = reader_objects(self.broker, "orders")
         self.assertEqual(
             role["rules"],
@@ -157,6 +169,8 @@ class HumanSecrets(Sandbox):
             ("environment", "staging"),
             ("approver", "alice"),
             ("policyDigest", "other"),
+            ("justificationRef", "   "),
+            ("justificationRef", True),
             ("action", "exec"),
             ("expiresAt", "2026-12-13T22:00:00Z"),
         ):

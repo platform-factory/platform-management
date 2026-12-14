@@ -3,7 +3,7 @@
 import sqlite3
 from contextlib import closing
 
-from security.custody import utc
+from security.custody import TOKEN, utc
 
 from .access import require
 
@@ -34,7 +34,8 @@ class Elevations:
             and grant["environment"] == self.access.environment
             and grant["policyDigest"] == self.access.digest
             and grant["approver"] != actor
-            and grant["justificationRef"]
+            and isinstance(grant["justificationRef"], str)
+            and TOKEN.fullmatch(grant["justificationRef"])
             and self.access.member(
                 domain, grant["approver"], rule["approvalGroup"], directory
             ),

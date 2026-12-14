@@ -4,6 +4,7 @@ import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 from domain_ops.grants import Elevations
 from domain_ops.operations import Operations, Sessions
@@ -209,3 +210,42 @@ class SessionTests(Sandbox):
         self.access.revoke("orders", "alice", "administrator")
         self.broker.recheck()
         self.assertIsNotNone(self.session.child.poll())
+
+    def test_audit_outage_does_not_leave_later_sessions_running(self):
+        sessions = []
+        for key in ("exec-1", "exec-2"):
+            self.grants[key] = dict(self.grants["exec-web"], id=key)
+            self.broker.start("alice", "orders", "web", key)
+            sessions.append(self.session)
+        self.access.revoke("orders", "alice", "administrator")
+        with (
+            patch.object(self.vault, "append", side_effect=OSError("unavailable")),
+            self.assertRaisesRegex(OSError, "session_closure_pending"),
+        ):
+            self.broker.recheck()
+        self.assertTrue(all(s.child.poll() is not None for s in sessions))
+        self.assertFalse(self.broker.active)
+        self.assertEqual(set(self.broker.closing), {"exec-1", "exec-2"})
+        with patch.object(self.access, "audit", wraps=self.access.audit) as audit:
+            self.broker.recheck()
+            self.broker.recheck()
+        self.assertEqual(audit.call_count, 2)
+        self.assertFalse(self.broker.closing)
+
+    def test_failed_close_does_not_prevent_other_revocations(self):
+        self.broker.start("alice", "orders", "web", "exec-web")
+        first = self.session
+        key = "exec-2"
+        self.grants[key] = dict(self.grants["exec-web"], id=key)
+        self.broker.start("alice", "orders", "web", key)
+        self.at = T1
+        with (
+            patch.object(first, "close", side_effect=OSError("unavailable")),
+            self.assertRaisesRegex(OSError, "session_closure_pending"),
+        ):
+            self.broker.recheck()
+        self.assertIsNotNone(self.session.child.poll())
+        self.assertEqual(set(self.broker.closing), {"exec-web"})
+        self.broker.recheck()
+        self.assertIsNotNone(first.child.poll())
+        self.assertFalse(self.broker.closing)

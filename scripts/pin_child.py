@@ -34,6 +34,12 @@ def migration(root, environment, cluster, old, new):
         and status["health"]["status"] == "Healthy"
         and status["sync"]["status"] == "Synced"
         and status["sync"]["revision"] == old
+        and root.get("operation") is None
+        and (
+            status.get("operationState") is None
+            or status["operationState"].get("phase") == "Succeeded"
+        )
+        and meta.get("uid")
         and meta["resourceVersion"]
         and all(re.fullmatch("[a-f0-9]{40}", pin) for pin in (old, new))
     ):

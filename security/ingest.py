@@ -51,13 +51,8 @@ def ingest(router, inventory, notification, received_at):
             raise ValueError("duplicate alert instance")
         prepared[key] = (row["status"], matched[0])
 
-    for key, (state, rule) in prepared.items():
-        if state == "firing":
-            pending = router.fire(rule["category"], key, rule.get("owner"), received_at)
-        else:
-            pending = router.resolve(key, received_at)
-        if pending:
-            raise OSError("notification pending, retry with the same alert identity")
+    if router.dispatch(prepared, received_at):
+        raise OSError("notification pending, retry with the same alert identity")
     return list(prepared)
 
 

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from unittest.mock import Mock
 
 from domain_ops.access import Access, load, removal_plan, revocation_receipt
 from security.custody import Vault
@@ -56,6 +57,27 @@ class Sandbox(unittest.TestCase):
 
 
 class Membership(Sandbox):
+    def test_failed_directory_read_is_denied_and_redacted(self):
+        marker = "private-" + secrets.token_hex(20)
+        for error in (PermissionError(marker), OSError(marker)):
+            self.access.directory = Mock(side_effect=error)
+            with self.assertRaisesRegex(PermissionError, "^directory_unavailable$"):
+                self.access.authorize("alice", "orders", "web", "observe")
+        self.assertNotIn(marker.encode(), self.vault.path.read_bytes())
+        self.assertIn(b"directory_unavailable", self.vault.path.read_bytes())
+
+    def test_runtime_broker_cannot_target_platform_namespaces(self):
+        for domain in (
+            "cert-manager",
+            "kyverno",
+            "edge",
+            "istio-system",
+            "kgateway-test",
+        ):
+            self.rows[0]["domain"] = domain
+            with self.subTest(domain=domain), self.assertRaises(PermissionError):
+                self.reopen()
+
     def test_membership_and_durable_revocation(self):
         self.access.authorize("alice", "orders", "web", "observe")
         for user in ("bob", "eve", "admin"):

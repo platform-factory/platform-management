@@ -139,6 +139,9 @@ previous release on verification failure.
 Use `Sessions.start` with a verified execution grant and a transport that enforces
 the supplied hard deadline independently. Invoke `Sessions.recheck` on membership
 and policy changes and direct E02 close-session events to `Sessions.deliver`.
+If any closure or audit write fails, the broker still attempts every closure.
+Retry `Sessions.recheck` on `session_closure_pending`. The local retry queue is
+in memory. The transport must end sessions independently if the broker exits.
 An application credential mount requires equivalent current read rights.
 Execution is refused for telemetry credential mounts. The test transport is a
 disposable process. A real interactive shell adapter is outside the local

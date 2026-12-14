@@ -69,3 +69,29 @@ class Pinning(unittest.TestCase):
             self.assertRaisesRegex(ValueError, "refusing to migrate"),
         ):
             child.install(cfg, "cluster")
+
+    def test_pending_or_failed_operation_cannot_advance_a_healthy_root(self):
+        old, new = "a" * 40, "b" * 40
+        root = child.root(dict(settings(), environment="development"), "cluster")
+        root["metadata"].update(uid="example", resourceVersion="100")
+        root["status"] = {
+            "health": {"status": "Healthy"},
+            "sync": {"status": "Synced", "revision": old},
+        }
+
+        def patch():
+            return migration(root, "development", "cluster", old, new)
+
+        for phase in ("Running", "Terminating", "Failed", "Error", None):
+            root["status"]["operationState"] = {"phase": phase}
+            with self.subTest(phase=phase), self.assertRaises(ValueError):
+                patch()
+        root["status"]["operationState"] = {"phase": "Succeeded"}
+        self.assertEqual(patch()[-1]["value"], new)
+        root["operation"] = {"sync": {}}
+        with self.assertRaises(ValueError):
+            patch()
+        del root["operation"]
+        root["metadata"]["uid"] = ""
+        with self.assertRaises(ValueError):
+            patch()

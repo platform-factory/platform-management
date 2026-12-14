@@ -25,6 +25,32 @@ ACTIONS = {
 SLUG = re.compile("[a-z][a-z0-9]*(-[a-z0-9]+)*")
 
 
+def workload_scope(domain, workload):
+    """Keep the broker and sealer within the same namespaces as fleet admission."""
+    return (
+        all(
+            isinstance(v, str) and len(v) <= 40 and SLUG.fullmatch(v)
+            for v in (domain, workload)
+        )
+        and not domain.startswith(
+            ("platform-", "kube-", "gke-", "cnrm-", "istio-", "kgateway-")
+        )
+        and domain
+        not in {
+            "argocd",
+            "environments",
+            "observability",
+            "default",
+            "monitoring",
+            "cert-manager",
+            "edge",
+            "gateways",
+            "configconnector-operator-system",
+            "kyverno",
+        }
+    )
+
+
 def require(condition, reason):
     if not condition:
         raise PermissionError(reason)
@@ -106,6 +132,7 @@ class Access:
             if environment not in binding["environments"]:
                 continue
             key = (binding["domain"], binding["name"])
+            require(workload_scope(*key), "invalid_workload_scope")
             require(key not in self.rows, "ambiguous_workload")
             self.rows[key] = deepcopy(binding)
         self.policy = deepcopy(policy)
@@ -173,13 +200,14 @@ class Access:
             ]
             require(len(rules) == 1 and action in rules[0]["actions"], "disabled")
             rule = rules[0]
-            snapshot = self.directory()
-            age = (utc(self.clock()) - utc(snapshot["observedAt"])).total_seconds()
+            try:
+                snapshot = self.directory()
+                age = (utc(self.clock()) - utc(snapshot["observedAt"])).total_seconds()
+                member = self.member(domain, actor, rule["runtimeGroup"], snapshot)
+            except Exception:  # noqa: BLE001 - exclude private provider details from audit
+                raise PermissionError("directory_unavailable") from None
             require(0 <= age < self.policy["directoryMaxAgeSeconds"], "directory_stale")
-            require(
-                self.member(domain, actor, rule["runtimeGroup"], snapshot),
-                "membership_denied",
-            )
+            require(member, "membership_denied")
         except PermissionError as error:
             self.audit(
                 actor,

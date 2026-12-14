@@ -23,7 +23,7 @@ class Secrets:
                 and row["secret"] == row["workload"] + "-app",
                 "invalid_secret_binding",
             )
-            self.assigned[target] = row
+            self.assigned[target] = dict(row)
 
     def read(self, actor, domain, workload, grant_id=None):
         rule, directory = self.access.authorize(actor, domain, workload, "read")
