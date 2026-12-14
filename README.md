@@ -56,6 +56,8 @@ For an incomplete handoff, follow the [installer window guide](scripts/installer
 
 The writer sets `deletion-policy: abandon`. Disabling jobs or removing a file leaves provisioned infrastructure in place, including its costs. Retire work through a separately approved inventory and cleanup. Before restoring lost management state, disable automated sync, fence previous writers and verify resource IDs. The in-cluster markers alone cannot detect a complete loss of both clusters.
 
+Use the [project cost report](docs/project-costs.md) to track usage across the installation and reconcile delayed charges after retirement.
+
 ## Offline checks
 
 Use Python 3.11 or newer, PyYAML, jsonschema and Helm 3. Set `HELM` if the binary is outside your path.
