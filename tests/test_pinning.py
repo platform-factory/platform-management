@@ -1,0 +1,71 @@
+import sys
+import unittest
+
+from test_handoff import ROOT, child, plan, settings
+
+sys.path.insert(0, str(ROOT / "scripts"))
+from pin_child import migration
+
+
+class Pinning(unittest.TestCase):
+    def test_migrate_while_jobs_are_retired(self):
+        for env, slug in (("development", "dev"), ("staging", "staging")):
+            cfg = dict(settings(), environment=env)
+            root = child.root(cfg, "cluster")
+            root["metadata"].update(uid="example", resourceVersion="100")
+            root["status"] = {
+                "health": {"status": "Healthy"},
+                "sync": {"status": "Synced", "revision": "a" * 40},
+            }
+            self.assertFalse(plan.load(plan.HERE / (slug + ".json"))["bootstrap"])
+            patch = migration(root, env, "cluster", "a" * 40, "b" * 40)
+            self.assertEqual(
+                [x["op"] for x in patch], ["test", "test", "test", "replace"]
+            )
+            self.assertEqual(patch[-1]["path"], "/spec/source/targetRevision")
+            fresh = child.root(cfg, "cluster", fleet_revision="b" * 40)
+            self.assertEqual(
+                fresh["spec"]["source"]["targetRevision"], patch[-1]["value"]
+            )
+            for old, new, cluster in [
+                ("c" * 40, "b" * 40, "cluster"),
+                ("a" * 40, "main", "cluster"),
+                ("a" * 40, "b" * 40, "other"),
+            ]:
+                with self.assertRaises(ValueError):
+                    migration(root, env, cluster, old, new)
+            root["status"]["sync"]["status"] = "OutOfSync"
+            with self.assertRaises(ValueError):
+                migration(root, env, "cluster", "a" * 40, "b" * 40)
+        with self.assertRaises(ValueError):
+            child.root(cfg, "cluster", fleet_revision="main")
+
+    def test_bootstrap_cannot_unpin_existing_child(self):
+        import json
+        from unittest.mock import patch
+
+        cfg = settings()
+        existing = child.root(cfg, "cluster", fleet_revision="a" * 40)
+        controls = [
+            json.dumps({"metadata": {"annotations": {child.BOUND: "cluster"}}}),
+            json.dumps(existing),
+        ]
+        with (
+            patch.object(child, "wait_for_nodes"),
+            patch.object(child, "kubectl", side_effect=controls),
+            patch.object(
+                child.subprocess,
+                "check_output",
+                return_value=json.dumps(
+                    [
+                        {
+                            "name": "argo-cd",
+                            "chart": "argo-cd-10.2.2",
+                            "status": "deployed",
+                        }
+                    ]
+                ),
+            ),
+            self.assertRaisesRegex(ValueError, "refusing to migrate"),
+        ):
+            child.install(cfg, "cluster")

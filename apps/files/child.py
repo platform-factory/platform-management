@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -32,6 +33,10 @@ ARTIFACTS = {
 BOUND = "platform.thecloudgeek.io/cluster-id"
 HEALTH = """local h = {status = "Progressing", message = "Waiting for child"}
 if obj.status ~= nil and obj.status.health ~= nil then
+  if obj.status.sync == nil or obj.status.sync.status ~= "Synced" then return h end
+  if obj.spec.source and obj.spec.source.targetRevision ~= "main" and
+     obj.status.sync.revision ~= obj.spec.source.targetRevision then return h end
+  if obj.status.operationState and obj.status.operationState.phase == "Running" then return h end
   h.status = obj.status.health.status or "Progressing"
   h.message = obj.status.health.message or ""
 end
@@ -63,8 +68,10 @@ def tools():
         Path(item).chmod(0o700)
 
 
-def root(cfg, cluster_id):
-    helm = {"valuesObject": child_values(cfg)}
+def root(cfg, cluster_id, *, bindings=None, fleet_revision=None):
+    if fleet_revision is not None:
+        check(re.fullmatch("[0-9a-f]{40}", fleet_revision), "invalid fleet revision")
+    helm = {"valuesObject": child_values(cfg, bindings)}
     if environment(cfg) == "staging":
         helm["valueFiles"] = ["values-staging.yaml"]
     return {
@@ -75,7 +82,7 @@ def root(cfg, cluster_id):
             "project": "default",
             "source": {
                 "repoURL": "https://github.com/platform-factory/platform-config.git",
-                "targetRevision": "main",
+                "targetRevision": fleet_revision or "main",
                 "path": "fleet/dev",
                 "helm": helm,
             },
@@ -190,7 +197,7 @@ def wait_for_nodes():
         time.sleep(10)
 
 
-def install(cfg, cluster_id):
+def install(cfg, cluster_id, *, fleet_revision=None):
     wait_for_nodes()
     ns = kubectl("get", "ns", "argocd", "--ignore-not-found", "-o", "json")
     if ns:
@@ -243,19 +250,28 @@ def install(cfg, cluster_id):
             json.loads(current)["metadata"].get("annotations", {}).get(BOUND) == cluster_id,
             "refusing to replace an unknown root",
         )
+        observed = json.loads(current)["spec"]["source"]["targetRevision"]
+        check(
+            observed == (fleet_revision or "main"),
+            "refusing to migrate an installed root through the bootstrap job",
+        )
     kubectl(
         "apply",
         "--server-side",
         "--field-manager=child-installer",
         "-f",
         "-",
-        doc=root(cfg, cluster_id),
+        doc=root(cfg, cluster_id, fleet_revision=fleet_revision),
     )
     for _ in range(60):
         app = json.loads(kubectl("-n", "argocd", "get", "application", ROOT_NAME, "-o", "json"))
         status = app.get("status", {})
         sync = status.get("sync", {})
-        if sync.get("status") == "Synced" and status.get("health", {}).get("status") == "Healthy":
+        if (
+            sync.get("status") == "Synced"
+            and status.get("health", {}).get("status") == "Healthy"
+            and (fleet_revision is None or sync.get("revision") == fleet_revision)
+        ):
             print("Child root synced at revision", sync["revision"])
             return
         time.sleep(8)
@@ -269,7 +285,7 @@ def main():
     with tempfile.TemporaryDirectory() as path:
         os.chdir(path)
         tools()
-        install(cfg, connect(cfg, env))
+        install(cfg, connect(cfg, env), fleet_revision=env.get("fleetRevision"))
 
 
 if __name__ == "__main__":

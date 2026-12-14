@@ -181,16 +181,63 @@ def project_ids(cfg):
     return prefix + "platform", prefix + "orders"
 
 
-def child_values(cfg):
+def bind_owners(values, bindings):
+    """Attach independently resolved assignments to already provisioned projects.
+
+    This cannot create a project, modify the group email, or infer a cloud
+    entitlement. Passing [] explicitly opts into an empty workload allowlist.
+    """
+    groups = {}
+    for approved_domain in values["approvedDomains"]:
+        domain = approved_domain["name"]
+        check(domain not in groups and approved_domain["ready"] is True,
+              "domain not ready or duplicated")
+        check("groupEmail" not in approved_domain or approved_domain.get("ownerGroup"),
+              "verify retained group ownership before migration")
+        groups[domain] = dict(approved_domain, bindings=[])
+    names, ids, pins = set(), set(), set()
+    for binding in bindings:
+        domain = binding["domain"]
+        name, number = binding["name"], binding["repositoryId"]
+        check(domain in groups and values["environment"] in binding["environments"],
+              "unapproved registration target")
+        row = groups[domain]
+        check(name not in names and number not in ids
+              and re.fullmatch(r"[1-9][0-9]{0,19}", number)
+              and binding["repository"].split("/")[1:] == [name],
+              "conflicting repository binding")
+        check(re.fullmatch(r"[a-z][a-z0-9-]{0,62}", binding["ownerGroup"])
+              and row.get("ownerGroup", binding["ownerGroup"]) == binding["ownerGroup"],
+              "owner migration required")
+        pins.add(binding["registryRevision"])
+        check(len(pins) == 1 and re.fullmatch("[a-f0-9]{40}", binding["registryRevision"]),
+              "expected a single registry snapshot")
+        names.add(name)
+        ids.add(number)
+        row["ownerGroup"] = binding["ownerGroup"]
+        row["bindings"].append({key: binding[key] for key in
+                                ("name", "repository", "repositoryId", "profile",
+                                 "registryRevision", "registrationRevision")})
+    check(all(row.get("ownerGroup") for row in groups.values()), "missing owner")
+    return dict(values, approvedDomains=list(groups.values()))
+
+
+def child_values(cfg, bindings=None):
     host, domain = project_ids(cfg)
+    raw = (HERE / "orders.yaml").read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == ORDER_HASH, "unverified Orders identity")
+    owner = re.search(rb"^ownerGroup: ([a-z0-9-]+)$", raw, re.MULTILINE)[1].decode()
     registration = {"name": "orders", "projectId": domain, "ready": True}
+    if bindings is not None:
+        registration["ownerGroup"] = owner
     if cfg["groups"]:
-        registration["groupEmail"] = cfg["groups"]["orders-engineering"]
-    return {
+        registration["groupEmail"] = cfg["groups"][owner]
+    values = {
         "environment": environment(cfg),
         "platformProjectId": host,
         "approvedDomains": [registration],
     }
+    return values if bindings is None else bind_owners(values, bindings)
 
 
 def validate_bootstrap(cfg, env, installer_email, management_project):

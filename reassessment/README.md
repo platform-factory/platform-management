@@ -1,0 +1,7 @@
+# Time and event reassessment
+
+Run `python3 -B -m unittest discover -s reassessment -v` from platform-management with the platform-policies requirements and sibling checkout. The test combines the policy engine, local keyed receipts and a SQLite delivery queue. No live grant or deployment is touched.
+
+Use a single supervised watch process. Its snapshot callback must refresh complete authenticated inventories of active releases and temporary sessions, including removed or revoked grants until closure has a receipt. Each release uses the evaluator keyword arguments including current policy, revocations and verified evidence. The scheduler overrides the time. Each grant includes id, actor, ownerGroup, startsAt, expiresAt, action and revoked. Notify the wake event immediately after an input change. Startup and timer runs scan the entire inventory to catch missed intervals. Re-check the time on every actual use, independently of the scheduler.
+
+Only synthetic action intents exist in this installation. The receiver acknowledges the event ID and must deduplicate that ID across retries. Durable SQLite prevents repeated acknowledged actions. A receiver failure leaves the queue pending. Alert independently on stalled processing or missing audit receipts and restart the worker. Disruptive actions require separate controls and approval. A stale observation holds a new authorization. A prior deployment stays in place. Rescheduling and evidence freshness for a real installation still require enterprise decisions.

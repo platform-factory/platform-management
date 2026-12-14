@@ -1,0 +1,39 @@
+rule_files: [rules.yml]
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'pf_audit_receipt_seconds{environment="development",stream="audit"}'
+        values: '0+60x14'
+      - series: 'pf_audit_receipt_seconds{environment="development",stream="security"}'
+        values: '0+60x14'
+      - series: 'pf_audit_receipt_seconds{environment="development",stream="authentication"}'
+        values: '0+0x8 540+60x6'
+      - series: 'pf_audit_delivery_errors_total{environment="development"}'
+        values: '0+0x2 1+0x11'
+      - series: 'otelcol_exporter_send_failed_spans_total{environment="development",domain="orders",workload="hello-world"}'
+        values: '0+0x2 3+0x11'
+      - series: 'otelcol_exporter_send_failed_metric_points_total{environment="staging",domain="orders",workload="hello-world"}'
+        values: '0+3x14'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: PFExporterFailure
+        exp_alerts:
+          - exp_labels: {category: infrastructure, domain: orders, workload: hello-world, environment: development, owner: orders-engineering, signal: traces}
+      - eval_time: 5m
+        alertname: PFAuditDeliveryFailure
+        exp_alerts:
+          - exp_labels: {category: audit-loss, environment: development}
+      - eval_time: 7m
+        alertname: PFAuditDeliveryLoss
+        exp_alerts:
+          - exp_labels: {category: audit-loss, environment: development, stream: authentication}
+      - eval_time: 11m
+        alertname: PFAuditDeliveryLoss
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PFExporterFailure
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PFAuditDeliveryFailure
+        exp_alerts: []

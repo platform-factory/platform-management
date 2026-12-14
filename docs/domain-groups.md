@@ -113,3 +113,31 @@ PLATFORM_CONFIG_ROOT="$PWD/../platform-config" python3 -B -m unittest discover -
 ```
 
 The tests use synthetic addresses and exercise rendering only.
+
+## Bring a registered domain into the handoff
+
+Keep the previous installer and writer retired. In a protected reader, pin a reviewed
+registry commit. Use `registry.ownership.resolve` from platform-domains with current
+host observations and the worker's read-only ledger. Registering a repository does
+not provision its environment. For each already provisioned child, take an export of
+the three management fields and pass it to `plan.bind_owners(values, rows)`. For a
+new Orders child, `child.root(cfg, cluster_id, bindings=rows)` does this directly.
+
+Review the values diff against the specific child and chart revision. Strict mode
+requires every domain to include bindings, even if empty. It checks the selected
+name, profile, ID and source. Derive ownerGroup from the registry. Keep reviewTeam
+in the independent review integration and groupEmail in the approved per-environment
+settings. Do not transfer old cloud groups to a new owner. Review revocation and
+replacement separately. A principal in one mapping can be absent from the others.
+Enterprise identity administration owns MFA coverage and account recovery evidence.
+
+First install compatible chart validation, then compare the rendered roots separately.
+Change a root only through a new independently reviewed handoff, without setting
+bootstrap to true. Retain the prior root export. Revert the handoff and chart pin
+together on a discrepancy after checking current revocations. The preview has no
+Hello World worker registration, so keep it on its existing handoff and report the
+gap until a real migration is reviewed. An empty bindings list allows no releases.
+
+For a local example with sibling clones and Helm on PATH, run
+`python3 -B scripts/ownership-trial.py`. It uses disposable Git and SQLite and
+prints a migration diff, checked refusals and the synthetic role count.
