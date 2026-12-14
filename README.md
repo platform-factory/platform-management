@@ -72,3 +72,22 @@ The second command fetches and verifies 13 [upstream CRDs](https://github.com/Go
 For the platform-owned, data-free development fixture, the private settings can explicitly include `"reserveOrdersOnly": true` and an empty `groups` mapping. The platform project still needs billing. The writer creates and checks the Orders project under the selected folder but omits billing linkage, API enablement, Shared VPC service attachment and team grants for that project. The namespace can run the smoke test. Project readiness in this mode means only that its identity is reserved. This mode cannot validate a fully connected domain.
 
 Keep the flag absent for ordinary provisioning. It never switches on automatically after a failure. Do not use it to detach billing. The writer rejects changes to previously created project requests. A transition requires separate verification of the project ID, folder, current billing state and ownership before an operator changes the existing declaration.
+
+### Rehearse an isolated handoff
+
+For a new installation, use a private settings file with the same prefix as the management project. The following checks use the operator's existing gcloud access. The account limit must come from billing administration. A successful listing shows current links only. Omitting the limit returns status 3 if the other checks pass. The check cannot reserve quota, rule out invisible IDs or guarantee regional capacity.
+
+```sh
+python3 scripts/preflight.py "$PRIVATE_SETTINGS" "$MANAGEMENT_PROJECT" --linked-project-limit "$LINK_LIMIT"
+printf %s "$MANAGEMENT_PROJECT" | shasum -a 256
+```
+
+When multiple installations follow this branch, include the 64-character hash in the declaration as `managementTarget` alongside `bootstrap: true`. The hash selects a project, carries no authorization, and is checked again by both Jobs. Other installations render no jobs or bootstrap rules for that request. Legacy requests without this key target every installation. Merge the targeting support before a scoped request. Retire the request by restoring `bootstrap: false` before the next installation.
+
+Start this bounded watcher on a trusted operator runner before merging a preapproved request. Supply the independently approved project that stores the selected image. The runner needs read access to management, the child node identity and the registry policy. Only the apply mode needs permission to bind the reader on the regional workloads repository. Never pass these credentials to the child or a registration PR.
+
+```sh
+python3 scripts/registry_reader.py "$PRIVATE_SETTINGS" "$MANAGEMENT_CONTEXT" "$REGISTRY_PROJECT" --wait-seconds 3300 --apply
+```
+
+The watcher verifies the DNS endpoint, controller label, generation, target project, exact node service account and live IAM record. It only adds the derived reader to `us-central1/workloads` when missing. A check without `--apply` prints `missing` or `unchanged`. Record the result. Remove a new binding on retirement after checking that no other consumer needs it. A watcher failure leaves the handoff incomplete. A successful grant does not verify a release, an image signature or an actual pull.
