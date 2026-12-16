@@ -56,7 +56,10 @@ if obj.status ~= nil and obj.status.health ~= nil then
   h.message = obj.status.health.message or ""
 end
 return h"""
+# Chart 10.2.2 defaults to v3.4.6. v3.4.19 fixes the 15 December 2026 advisories.
+ARGO_TAG = "v3.4.19"
 INSTALL_VALUES = {
+    "global": {"image": {"tag": ARGO_TAG}},
     "dex": {"enabled": False},
     "configs": {
         "cm": {

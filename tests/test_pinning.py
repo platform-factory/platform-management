@@ -40,6 +40,10 @@ class Pinning(unittest.TestCase):
         with self.assertRaises(ValueError):
             child.root(dict(cfg, fleetRevision="main"), "cluster")
 
+    def test_child_installs_the_patched_argo_image(self):
+        # The chart's own default is v3.4.6, which the December 2026 advisories cover.
+        self.assertEqual(child.INSTALL_VALUES["global"], {"image": {"tag": "v3.4.19"}})
+
     def test_bootstrap_cannot_unpin_existing_child(self):
         import json
         from unittest.mock import patch
