@@ -3,9 +3,9 @@
 import hashlib
 import json
 import os
-from pathlib import Path
 import ssl
 import time
+from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -17,10 +17,15 @@ FINGERPRINT = "platform.thecloudgeek.io/request-sha256"
 
 def settings():
     name = os.environ["TARGET_ENVIRONMENT"]
-    check(name in TARGETS, "unsupported workload environment")
+    check(name in TARGETS and name != "production", "unsupported live workload environment")
     cfg = load("/settings/settings.json")
     env = load(HERE / (TARGETS[name] + ".json"))
     check(environment(cfg) == name == env["environment"], "job target mismatch")
+    check(
+        cfg.get("registry", {}).get("gitOwner") == os.environ.get("GIT_OWNER")
+        and os.environ.get("GIT_OWNER"),
+        "management and fleet owners differ",
+    )
     return cfg, env
 
 

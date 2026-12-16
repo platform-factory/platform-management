@@ -30,7 +30,7 @@ class Target(unittest.TestCase):
             for target in (project, "other-mgmt"):
                 (chart / "files/dev.json").write_text(json.dumps(req))
                 cmd = [os.environ.get("HELM", "helm"), "template", "management-root", str(chart),
-                       "--set", f"managementProject={target},installerEmail={installer(target)},"
+                       "--set", f"gitOwner=example-enterprise,managementProject={target},installerEmail={installer(target)},"
                        f"kccEmail=pf-management-kcc@{target}.iam.gserviceaccount.com"]
                 docs = list(yaml.safe_load_all(subprocess.check_output(cmd)))
                 self.assertEqual(len([d for d in docs if d["kind"] == "Job"]), 2 if target == project else 0)

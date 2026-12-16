@@ -1,0 +1,17 @@
+{
+  "enabled": false,
+  "bootstrap": false,
+  "planOnly": true,
+  "environment": "production",
+  "cluster": "prod-primary",
+  "region": "us-central1",
+  "zone": "us-central1-a",
+  "ranges": {
+    "nodes": "10.140.0.0/24",
+    "pods": "10.141.0.0/19",
+    "services": "10.142.0.0/22",
+    "master": "172.27.255.240/28"
+  },
+  "domainRevision": "",
+  "registryDigest": ""
+}
