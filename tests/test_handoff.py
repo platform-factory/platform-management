@@ -68,7 +68,7 @@ class Handoff(unittest.TestCase):
                 subprocess.check_output(helm, stderr=subprocess.PIPE)
             helm += [
                 "--set",
-                f"managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}",
+                f"gitOwner=example-enterprise,managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}",
             ]
             for enable in (False, True):
                 (charts / "files/dev.json").write_text(
@@ -235,9 +235,10 @@ class Handoff(unittest.TestCase):
         doc = child.root(cfg, "abc")
         source = doc["spec"]["source"]
         self.assertEqual(source["path"], "fleet/dev")
-        self.assertEqual(source["targetRevision"], "main")
+        self.assertEqual(source["targetRevision"], cfg["fleetRevision"])
+        self.assertEqual(source["repoURL"], "https://github.com/example-enterprise/platform-config.git")
         self.assertNotIn("releases", source["helm"]["valuesObject"])
-        self.assertFalse(doc["spec"]["syncPolicy"]["automated"]["prune"])
+        self.assertNotIn("automated", doc["spec"].get("syncPolicy", {}))
         self.assertNotIn("billingAccount", json.dumps(doc))
         self.assertNotIn("groupEmail", json.dumps(doc))
 

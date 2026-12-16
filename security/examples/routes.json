@@ -1,0 +1,5 @@
+{
+  "owners": {"orders-engineering": "orders", "returns-engineering": "returns"},
+  "infrastructure": "platform", "security": "security",
+  "fallback": "duty", "ackSeconds": 300
+}

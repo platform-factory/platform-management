@@ -6,7 +6,7 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "3"
 data:
-  {{- range $file := list "dev.json" "staging.json" "orders.yaml" "plan.py" "runner.py" "child.py" }}
+  {{- range $file := list "dev.json" "staging.json" "prod.json" "plan.py" "runner.py" "child.py" }}
   {{ $file }}: |
 {{ required (printf "%s missing" $file) ($.Files.Get (printf "files/%s" $file)) | indent 4 }}
   {{- end }}
@@ -45,6 +45,8 @@ spec:
           env:
             - name: HOME
               value: /tmp
+            - name: GIT_OWNER
+              value: {{ required "gitOwner required for active requests" $.Values.gitOwner | quote }}
             - name: TARGET_ENVIRONMENT
               value: {{ $target.name | quote }}
             - name: MANAGEMENT_PROJECT

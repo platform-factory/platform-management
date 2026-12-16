@@ -50,7 +50,7 @@ def verify(cfg, management, limit, query=read):
     linked = query("billing", "projects", "list", "--billing-account=" + account)
     used = sum(p.get("billingEnabled") is True for p in linked)
     if limit is not None:
-        plan.check(used + 2 <= limit, "insufficient billing slots for host and Orders")
+        plan.check(used + len(plan.project_ids(cfg)) <= limit, "insufficient billing slots for host and domains")
     return used
 
 
@@ -62,10 +62,11 @@ if __name__ == "__main__":
                      help="independently verified maximum for this billing account")
     args = cli.parse_args()
     try:
-        count = verify(plan.load(args.settings), args.management, args.linked_project_limit)
+        config = plan.load(args.settings)
+        count = verify(config, args.management, args.linked_project_limit)
     except (ValueError, OSError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         sys.exit(f"Preflight stopped: {exc}")
-    print(f"Open account, {count} active links, two additional links needed. Direct grants present.")
+    print(f"Open account, {count} active links, {len(plan.project_ids(config))} additional links needed. Direct grants present.")
     print("Project visibility cannot establish global availability or reserve quota.")
     if args.linked_project_limit is None:
         print("UNKNOWN billing link ceiling. Verify independently before claiming capacity.")

@@ -174,12 +174,15 @@ class DomainGroups(unittest.TestCase):
                     domain = {
                         "name": "orders",
                         "projectId": f"example-{slug}-orders",
+                        "ownerGroup": "orders-engineering",
+                        "bindings": [],
                         "ready": True,
                     }
                     if group:
                         domain["groupEmail"] = group
                     expected = {
                         "environment": environment,
+                        "gitOwner": "example-enterprise",
                         "platformProjectId": f"example-{slug}-platform",
                         "approvedDomains": [domain],
                     }

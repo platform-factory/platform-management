@@ -1,0 +1,33 @@
+{
+  "version": "4",
+  "receiver": "pf-security-router",
+  "truncatedAlerts": 0,
+  "alerts": [
+    {
+      "status": "firing",
+      "startsAt": "2026-12-13T11:59:00Z",
+      "labels": {
+        "alertname": "PFAuditDeliveryLoss", "category": "audit-loss",
+        "stream": "authentication", "environment": "development"
+      }
+    },
+    {
+      "status": "firing",
+      "startsAt": "2026-12-13T11:59:00Z",
+      "labels": {
+        "alertname": "PFExporterFailure", "category": "infrastructure", "signal": "traces",
+        "owner": "orders-engineering", "domain": "orders", "workload": "hello-world",
+        "environment": "development"
+      }
+    },
+    {
+      "status": "firing",
+      "startsAt": "2026-12-13T11:59:00Z",
+      "labels": {
+        "alertname": "PFWorkloadUnavailable", "category": "app",
+        "owner": "orders-engineering", "domain": "orders", "workload": "hello-world",
+        "environment": "development"
+      }
+    }
+  ]
+}

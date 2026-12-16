@@ -4,5 +4,21 @@
   "billingAccount": "000000-000000-000000",
   "folderId": "123456789",
   "groups": {},
-  "installerExpiresAt": "2000-01-01T00:00:00Z"
+  "installerExpiresAt": "2000-01-01T00:00:00Z",
+  "registry": {
+    "gitOwner": "example-enterprise",
+    "revision": "0e32864c31679ce1bf2705de9f16ec15c5934591",
+    "domains": [
+      {
+        "name": "orders",
+        "ownerGroup": "orders-engineering",
+        "environments": [
+          "development",
+          "staging"
+        ]
+      }
+    ],
+    "bindings": []
+  },
+  "fleetRevision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }
