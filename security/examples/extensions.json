@@ -1,5 +1,0 @@
-{
-  "orders/hello-world": [
-    {"name": "QueueDepth", "metric": "app_pending", "above": 100}
-  ]
-}
