@@ -98,7 +98,7 @@ def registrations(snapshot, target):
         "expected a registry snapshot",
     )
     owner = snapshot["gitOwner"]
-    check(slug(owner, 39) and owner != "platform-factory", "required adopter Git owner")
+    check(slug(owner, 39), "required Git owner")
     check(pin(snapshot["revision"]), "immutable registry revision required")
     check(isinstance(snapshot["domains"], list) and snapshot["domains"], "empty domain list")
     by_name = {}
