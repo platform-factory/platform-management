@@ -134,7 +134,11 @@ class Adoption(unittest.TestCase):
             altered["registry"]["domains"][0]["name"] = name
             with self.assertRaises(ValueError):
                 plan.validate(altered)
-        for owner in ("", "platform-factory", "wrong/org", "A", None):
+        # The project can run its own platform, not only an adopter's.
+        own = copy.deepcopy(cfg)
+        own["registry"].update(gitOwner="platform-factory", bindings=[])
+        self.assertIn("/platform-factory/", child.root(own, "cluster")["spec"]["source"]["repoURL"])
+        for owner in ("", "wrong/org", "A", None):
             altered = copy.deepcopy(cfg)
             altered["registry"].update(gitOwner=owner, bindings=[])
             with self.assertRaises(ValueError):

@@ -27,7 +27,7 @@ def migration(root, environment, cluster, old, new, owner):
         and source["path"] == "fleet/dev"
         and isinstance(owner, str) and len(owner) <= 39
         and re.fullmatch("[a-z][a-z0-9]*(-[a-z0-9]+)*", owner)
-        and owner != "platform-factory" and values["gitOwner"] == owner
+        and values["gitOwner"] == owner
         and source["repoURL"] == f"https://github.com/{owner}/platform-config.git"
         and source["targetRevision"] == old
         and values["environment"] == environment

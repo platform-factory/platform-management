@@ -21,8 +21,8 @@
     {{- $target = $env.managementTarget -}}
   {{- end -}}
   {{- if and $env.bootstrap (or (eq $target "") (eq $target (sha256sum $.Values.managementProject))) -}}
-    {{- if or (not (regexMatch "^[a-z]([a-z0-9]*(-[a-z0-9]+)*)?$" $.Values.gitOwner)) (gt (len $.Values.gitOwner) 39) (eq $.Values.gitOwner "platform-factory") -}}
-      {{- fail "adopter gitOwner required for active requests" -}}
+    {{- if or (not (regexMatch "^[a-z]([a-z0-9]*(-[a-z0-9]+)*)?$" $.Values.gitOwner)) (gt (len $.Values.gitOwner) 39) -}}
+      {{- fail "gitOwner required for active requests" -}}
     {{- end -}}
     {{- if not $env.enabled }}{{ fail "bootstrap requested for disabled environment" }}{{ end -}}
     {{- if or (not (regexMatch "^[0-9a-f]{40}$" (default "" $env.domainRevision))) (not (regexMatch "^[0-9a-f]{64}$" (default "" $env.registryDigest))) -}}
