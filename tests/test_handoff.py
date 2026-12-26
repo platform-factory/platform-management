@@ -39,6 +39,9 @@ def env(slug="dev"):
     # Use the synthetic management identity here. test_target covers the scoped path.
     target = dict(plan.load(plan.HERE / (slug + ".json")), enabled=True, bootstrap=True)
     target.pop("managementTarget", None)
+    # Approve the example registry, so real pins can change without breaking the tests.
+    registry = plan.load(ROOT / "settings.example.json")["registry"]
+    target.update(domainRevision=registry["revision"], registryDigest=plan.registry_digest(registry))
     return target
 
 
