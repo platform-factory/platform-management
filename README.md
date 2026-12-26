@@ -8,7 +8,7 @@ Terraform bootstraps the management cluster and its Argo CD root. Management run
 |---|---|---|---|
 | [Development](apps/files/dev.json) | `dev-primary` | `-dev-platform`, `-dev-<domain>` | Bootstrap disabled by default |
 | [Staging](apps/files/staging.json) | `staging-primary` | `-staging-platform`, `-staging-<domain>` | Bootstrap disabled by default |
-| [Production](apps/files/prod.json) | `prod-primary` | `-prod-platform`, `-prod-<domain>` | Disabled until requested |
+| [Production](apps/files/prod.json) | `prod-primary` | `-prod-platform`, `-prod-<domain>` | Bootstrap disabled by default |
 
 ## Installation inputs
 
