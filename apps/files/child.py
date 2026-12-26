@@ -211,7 +211,6 @@ def wait_for_nodes():
 
 
 def install(cfg, cluster_id):
-    check(environment(cfg) != "production", "production supports planning only")
     desired = root(cfg, cluster_id)
     wait_for_nodes()
     ns = kubectl("get", "ns", "argocd", "--ignore-not-found", "-o", "json")

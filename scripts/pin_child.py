@@ -10,7 +10,7 @@ def migration(root, environment, cluster, old, new, owner):
     source, status = spec["source"], root["status"]
     values = source["helm"]["valuesObject"]
     if not (
-        environment in ("development", "staging")
+        environment in ("development", "staging", "production")
         and root["kind"] == "Application"
         and meta["name"] == "workload-root"
         and meta["namespace"] == "argocd"
@@ -23,7 +23,7 @@ def migration(root, environment, cluster, old, new, owner):
         and "plugin" not in source
         and set(source["helm"]) <= {"valuesObject", "valueFiles"}
         and source["helm"].get("valueFiles", [])
-        == (["values-staging.yaml"] if environment == "staging" else [])
+        == ([] if environment == "development" else [f"values-{environment}.yaml"])
         and source["path"] == "fleet/dev"
         and isinstance(owner, str) and len(owner) <= 39
         and re.fullmatch("[a-z][a-z0-9]*(-[a-z0-9]+)*", owner)

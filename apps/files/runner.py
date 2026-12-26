@@ -17,7 +17,7 @@ FINGERPRINT = "platform.thecloudgeek.io/request-sha256"
 
 def settings():
     name = os.environ["TARGET_ENVIRONMENT"]
-    check(name in TARGETS and name != "production", "unsupported live workload environment")
+    check(name in TARGETS, "unsupported live workload environment")
     cfg = load("/settings/settings.json")
     env = load(HERE / (TARGETS[name] + ".json"))
     check(environment(cfg) == name == env["environment"], "job target mismatch")

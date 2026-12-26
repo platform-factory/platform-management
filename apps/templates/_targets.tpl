@@ -1,11 +1,7 @@
 {{/* Only explicit bootstrap requests render hooks or installer read permissions. */}}
 {{- define "management.bootstraps" -}}
-{{- $prod := .Files.Get "files/prod.json" | mustFromJson -}}
-{{- if or (ne $prod.bootstrap false) (ne $prod.planOnly true) -}}
-  {{- fail "production supports planning only" -}}
-{{- end -}}
 {{- $active := list -}}
-{{- range $slug, $name := dict "dev" "development" "staging" "staging" -}}
+{{- range $slug, $name := dict "dev" "development" "staging" "staging" "prod" "production" -}}
   {{- $env := $.Files.Get (printf "files/%s.json" $slug) | mustFromJson -}}
   {{- if or (not (kindIs "bool" $env.enabled)) (not (kindIs "bool" $env.bootstrap)) -}}
     {{- fail (printf "%s enabled and bootstrap must be booleans" $slug) -}}
@@ -28,7 +24,7 @@
     {{- if or (not (regexMatch "^[0-9a-f]{40}$" (default "" $env.domainRevision))) (not (regexMatch "^[0-9a-f]{64}$" (default "" $env.registryDigest))) -}}
       {{- fail "environment requires approved registry revision and digest" -}}
     {{- end -}}
-    {{- $secret := ternary "environment-settings" "environment-settings-staging" (eq $slug "dev") -}}
+    {{- $secret := ternary "environment-settings" (printf "environment-settings-%s" $slug) (eq $slug "dev") -}}
     {{- $active = append $active (dict "name" $name "slug" $slug "cluster" $env.cluster "secret" $secret) -}}
   {{- end -}}
 {{- end -}}

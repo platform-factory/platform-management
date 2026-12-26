@@ -9,8 +9,9 @@ from pin_child import migration
 
 class Pinning(unittest.TestCase):
     def test_migrate_while_jobs_are_retired(self):
-        for env, slug in (("development", "dev"), ("staging", "staging")):
+        for env, slug in plan.TARGETS.items():
             cfg = dict(settings(), environment=env)
+            cfg["registry"]["domains"][0]["environments"] = list(plan.TARGETS)
             root = child.root(cfg, "cluster")
             root["metadata"].update(uid="example", resourceVersion="100")
             root["status"] = {

@@ -1,7 +1,9 @@
-"""Adoption requests are data. No external calls or live production writes."""
+"""Adoption requests are data. No external calls."""
 
 import copy
+import json
 import os
+import re
 import unittest
 from unittest.mock import patch
 
@@ -35,7 +37,6 @@ def example(target="development"):
     request.update(
         domainRevision=registry["revision"],
         registryDigest=plan.registry_digest(registry),
-        bootstrap=target != "production",
     )
     return cfg, request
 
@@ -153,19 +154,27 @@ class Adoption(unittest.TestCase):
         ):
             runner.settings()
 
-    def test_production_is_plan_only(self):
+    def test_production_matches_staging(self):
+        def rendered(target, slug):
+            # Same request apart from the environment's name and network ranges.
+            cfg, request = example(target)
+            text = json.dumps([resources(cfg, request), child.root(cfg, "cluster")])
+            for name, cidr in request["ranges"].items():
+                text = text.replace(cidr, name + "-range")
+            text = text.replace(cfg["installerExpiresAt"], "cutoff")
+            for word in (target, target.capitalize(), slug):
+                text = re.sub(rf"\b{word}\b", "ENV", text)
+            return re.sub(r"(installer-|bootstrap-)[0-9a-f]{10}", r"\1window", text)
+
+        self.assertEqual(rendered("production", "prod"), rendered("staging", "staging"))
+
+    def test_production_needs_an_explicit_request(self):
+        committed = plan.load(plan.HERE / "prod.json")
+        self.assertEqual((committed["enabled"], committed["bootstrap"]), (False, False))
         cfg, target = example("production")
-        self.assertNotIn("roles/container.admin", str(resources(cfg, target)))
-        for update in ({"planOnly": False}, {"bootstrap": True}, {"enabled": False}):
-            with self.assertRaisesRegex(ValueError, "planning only"):
+        for update in ({"bootstrap": False}, {"enabled": False}):
+            with self.assertRaisesRegex(ValueError, "disabled in Git"):
                 resources(cfg, target | update)
-        with (
-            patch.dict(os.environ, TARGET_ENVIRONMENT="production"),
-            self.assertRaisesRegex(ValueError, "unsupported live"),
-        ):
-            runner.settings()
-        with self.assertRaisesRegex(ValueError, "planning only"):
-            child.install(cfg, "cluster")
         cfg["registry"]["domains"][0]["environments"] = ["development"]
         with self.assertRaisesRegex(ValueError, "not approved"):
             resources(cfg, target)

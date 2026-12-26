@@ -2,7 +2,7 @@
 # Install private configuration only after confirming the management target.
 set -euo pipefail
 if [[ $# != 2 && $# != 3 ]]; then
-  echo "usage: $0 MANAGEMENT_KUBECTL_CONTEXT /private/path/settings.json [development|staging]" >&2
+  echo "usage: $0 MANAGEMENT_KUBECTL_CONTEXT /private/path/settings.json [development|staging|production]" >&2
   exit 2
 fi
 ctx=$1
@@ -10,6 +10,7 @@ settings=$2
 case "${3-development}" in
   development) target=dev; secret=environment-settings ;;
   staging) target=staging; secret=environment-settings-staging ;;
+  production) target=prod; secret=environment-settings-prod ;;
   *) echo "Unsupported environment" >&2; exit 2 ;;
 esac
 cd "$(dirname "$0")/.."

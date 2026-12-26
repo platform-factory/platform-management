@@ -155,7 +155,7 @@ class Environments(unittest.TestCase):
                     self.assertRaises(ValueError),
                 ):
                     runner.settings()
-        with patch.dict(os.environ, TARGET_ENVIRONMENT="production"), self.assertRaises(ValueError):
+        with patch.dict(os.environ, TARGET_ENVIRONMENT="sandbox"), self.assertRaises(ValueError):
             runner.settings()
 
     def test_bootstrap_switches(self):
@@ -171,14 +171,17 @@ class Environments(unittest.TestCase):
                 f"gitOwner=example-enterprise,managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}",
             ]
 
-            def write(slug, enabled, bootstrap):
-                (chart / "files" / (slug + ".json")).write_text(
-                    json.dumps(dict(env(slug), enabled=enabled, bootstrap=bootstrap)) + "\n"
-                )
+            pins = {key: env()[key] for key in ("domainRevision", "registryDigest")}
 
-            for targets in ([], ["staging"], ["dev", "staging"]):
+            def write(slug, enabled, bootstrap, **changes):
+                target = dict(env(slug), enabled=enabled, bootstrap=bootstrap, **{**pins, **changes})
+                (chart / "files" / (slug + ".json")).write_text(json.dumps(target) + "\n")
+
+            names = {slug: name for name, slug in plan.TARGETS.items()}
+            for targets in ([], ["staging"], ["dev", "staging"], ["prod"]):
                 write("dev", True, "dev" in targets)
                 write("staging", "staging" in targets, "staging" in targets)
+                write("prod", "prod" in targets, "prod" in targets)
                 docs = list(yaml.safe_load_all(subprocess.check_output(cmd)))
                 jobs = [d for d in docs if d["kind"] == "Job"]
                 self.assertEqual(
@@ -199,12 +202,12 @@ class Environments(unittest.TestCase):
                         for v in spec["containers"][0]["env"]
                         if v["name"] == "TARGET_ENVIRONMENT"
                     ]
-                    staging = job["metadata"]["name"].endswith("-staging")
+                    slug = job["metadata"]["name"].rpartition("-")[2]
                     self.assertEqual(
                         secret,
-                        "environment-settings-staging" if staging else "environment-settings",
+                        "environment-settings" + ("" if slug == "dev" else "-" + slug),
                     )
-                    self.assertEqual(name, "staging" if staging else "development")
+                    self.assertEqual(name, names[slug])
                 (role,) = [
                     d
                     for d in docs
@@ -216,6 +219,11 @@ class Environments(unittest.TestCase):
                     )
                 else:
                     self.assertEqual(role["rules"], [])
-            for enabled, bootstrap in ((False, True), (True, "false")):
-                write("staging", enabled, bootstrap)
-                self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+            for slug in ("staging", "prod"):
+                for enabled, bootstrap in ((False, True), (True, "false")):
+                    write(slug, enabled, bootstrap)
+                    self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
+                for missing in pins:
+                    write(slug, True, True, **{missing: ""})
+                    self.assertIn(b"approved registry", subprocess.run(cmd, capture_output=True).stderr)
+                write(slug, False, False)

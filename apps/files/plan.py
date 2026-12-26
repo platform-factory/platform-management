@@ -260,13 +260,7 @@ def approved(env, snapshot):
         "domain declaration differs from approved registration",
     )
     name = env["environment"]
-    if name == "production":
-        check(
-            env["enabled"] is True and env["bootstrap"] is False and env.get("planOnly") is True,
-            "production supports planning only",
-        )
-    else:
-        check(env["enabled"] is True and env["bootstrap"] is True, "bootstrap disabled in Git")
+    check(env["enabled"] is True and env["bootstrap"] is True, "bootstrap disabled in Git")
     check(name in TARGETS and env["cluster"] == TARGETS[name] + "-primary", "unapproved target")
     check(env["region"] == "us-central1" and env["zone"] == "us-central1-a", "unapproved location")
     check(set(env["ranges"]) == {"master", "pods", "services", "nodes"}, "incomplete network")
@@ -650,9 +644,6 @@ def batches(cfg, env, installer_email, management_project):
             )
         ],
     )
-    if environment(cfg) == "production":
-        # This target is a plan, with neither a bootstrap hook nor an installer grant.
-        return
     cutoff = cfg["installerExpiresAt"]
     suffix = hashlib.sha256(cutoff.encode()).hexdigest()[:10]
     yield (

@@ -1,7 +1,6 @@
 {
   "enabled": false,
   "bootstrap": false,
-  "planOnly": true,
   "environment": "production",
   "cluster": "prod-primary",
   "region": "us-central1",
