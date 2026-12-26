@@ -19,6 +19,7 @@ from plan import (
     environment,
     pin,
     project_ids,
+    public_domain,
     resource,
     validate_bootstrap,
 )
@@ -86,10 +87,16 @@ def tools():
         Path(item).chmod(0o700)
 
 
-def root(cfg, cluster_id):
+def root(cfg, cluster_id, domain=""):
     check(pin(cfg.get("fleetRevision")), "immutable fleet revision required")
     helm = {"valuesObject": child_values(cfg)}
     owner = helm["valuesObject"]["gitOwner"]
+    if domain:
+        # Routes render from the same reviewed revision as the cluster's root.
+        helm["valuesObject"]["publicRoutes"] = {
+            "domain": domain,
+            "revision": cfg["fleetRevision"],
+        }
     if environment(cfg) != "development":
         helm["valueFiles"] = [f"values-{environment(cfg)}.yaml"]
     return {
@@ -210,8 +217,8 @@ def wait_for_nodes():
         time.sleep(10)
 
 
-def install(cfg, cluster_id):
-    desired = root(cfg, cluster_id)
+def install(cfg, cluster_id, domain=""):
+    desired = root(cfg, cluster_id, domain)
     wait_for_nodes()
     ns = kubectl("get", "ns", "argocd", "--ignore-not-found", "-o", "json")
     if ns:
@@ -296,7 +303,7 @@ def main():
     with tempfile.TemporaryDirectory() as path:
         os.chdir(path)
         tools()
-        install(cfg, connect(cfg, env))
+        install(cfg, connect(cfg, env), public_domain(env))
 
 
 if __name__ == "__main__":

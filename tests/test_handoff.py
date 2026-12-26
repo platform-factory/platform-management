@@ -107,7 +107,7 @@ class Handoff(unittest.TestCase):
         docs = resources(cfg)
         self.assertEqual(len(docs), 33)
         self.assertEqual(docs, resources(cfg))
-        self.assertEqual(set(plan.GROUPS), {d["kind"] for d in docs})
+        self.assertEqual(set(plan.GROUPS) - set(plan.PUBLIC_GROUPS), {d["kind"] for d in docs})
         self.assertEqual(len({(d["kind"], d["metadata"]["name"]) for d in docs}), len(docs))
         host, orders = plan.project_ids(cfg)
         for obj in docs:

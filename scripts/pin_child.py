@@ -46,6 +46,9 @@ def migration(root, environment, cluster, old, new, owner):
         and all(re.fullmatch("[a-f0-9]{40}", pin) and pin != "0" * 40 for pin in (old, new))
     ):
         raise ValueError("unexpected root, cluster, revision or health")
+    routes = values.get("publicRoutes")
+    if routes and routes["revision"] != old:
+        raise ValueError("public routes follow a different revision")
     return [
         {
             "op": "test",
@@ -55,7 +58,17 @@ def migration(root, environment, cluster, old, new, owner):
         {"op": "test", "path": "/metadata/uid", "value": meta["uid"]},
         {"op": "test", "path": "/status/sync/revision", "value": old},
         {"op": "replace", "path": "/spec/source/targetRevision", "value": new},
-    ]
+    ] + (
+        [
+            {
+                "op": "replace",
+                "path": "/spec/source/helm/valuesObject/publicRoutes/revision",
+                "value": new,
+            }
+        ]
+        if routes
+        else []
+    )
 
 
 if __name__ == "__main__":

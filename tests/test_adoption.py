@@ -7,7 +7,7 @@ import re
 import unittest
 from unittest.mock import patch
 
-from test_handoff import child, env, plan, resources, runner, settings
+from test_handoff import ROOT, child, env, plan, resources, runner, settings
 
 
 def example(target="development"):
@@ -156,8 +156,9 @@ class Adoption(unittest.TestCase):
 
     def test_production_matches_staging(self):
         def rendered(target, slug):
-            # Same request apart from the environment's name and network ranges.
+            # Same request apart from the environment's name, network ranges and public domain.
             cfg, request = example(target)
+            request.pop("publicDomain", None)
             text = json.dumps([resources(cfg, request), child.root(cfg, "cluster")])
             for name, cidr in request["ranges"].items():
                 text = text.replace(cidr, name + "-range")
@@ -167,6 +168,43 @@ class Adoption(unittest.TestCase):
             return re.sub(r"(installer-|bootstrap-)[0-9a-f]{10}", r"\1window", text)
 
         self.assertEqual(rendered("production", "prod"), rendered("staging", "staging"))
+
+    def test_only_production_is_public(self):
+        cfg, request = example("production")
+        domain = request["publicDomain"]
+        private = dict(request, publicDomain="")
+        added = [r for r in resources(cfg, request) if r not in resources(cfg, private)]
+        self.assertEqual(
+            sorted(r["kind"] for r in added), sorted([*plan.PUBLIC_GROUPS, "Service"])
+        )
+        names = {r["metadata"]["name"] for r in added if r["kind"] != "Service"}
+        self.assertEqual(names, {"prod-edge"})
+        for row in added:
+            for ref in ("mapRef", "certificatesRefs"):
+                if ref in row["spec"]:
+                    self.assertIn("prod-edge", json.dumps(row["spec"][ref]))
+            if row["kind"].startswith("CertificateManager"):
+                self.assertEqual(row["spec"]["projectRef"], {"name": "example-prod-platform"})
+        (certificate,) = [r for r in added if r["kind"] == "CertificateManagerCertificate"]
+        self.assertEqual(certificate["spec"]["managed"]["domains"], ["*." + domain])
+
+        routes = child.root(cfg, "cluster", domain)["spec"]["source"]["helm"]["valuesObject"]
+        self.assertEqual(
+            routes["publicRoutes"], {"domain": domain, "revision": cfg["fleetRevision"]}
+        )
+        for target, slug in (("development", "dev"), ("staging", "staging")):
+            self.assertNotIn("publicDomain", plan.load(plan.HERE / (slug + ".json")))
+            other, asked = example(target)
+            with self.assertRaisesRegex(ValueError, "only production"):
+                resources(other, dict(asked, publicDomain=domain))
+        for bad in ("localhost", "https://example.org", "*.example.org", "Example.org", None, 1):
+            with self.assertRaisesRegex(ValueError, "invalid public domain"):
+                resources(cfg, dict(request, publicDomain=bad))
+
+    def test_api_names_match_the_writer_role(self):
+        role = (ROOT / "apps/templates/access.yaml").read_text()
+        for kind in plan.GROUPS:
+            self.assertIn(f'"{plan.plural(kind)}"', role)
 
     def test_production_needs_an_explicit_request(self):
         committed = plan.load(plan.HERE / "prod.json")

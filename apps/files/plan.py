@@ -50,11 +50,29 @@ GROUPS = {
         )
     },
 }
+# Only an environment with a public domain uses these.
+PUBLIC_GROUPS = {
+    "ComputeAddress": "compute",
+    "ComputeSecurityPolicy": "compute",
+    "CertificateManagerDNSAuthorization": "certificatemanager",
+    "CertificateManagerCertificate": "certificatemanager",
+    "CertificateManagerCertificateMap": "certificatemanager",
+    "CertificateManagerCertificateMapEntry": "certificatemanager",
+}
+GROUPS |= PUBLIC_GROUPS
 
 
 def check(condition, error):
     if not condition:
         raise ValueError(error)
+
+
+def plural(kind):
+    """Return the name the Kubernetes API uses in its URLs, such as computeaddresses."""
+    name = kind.lower()
+    if name.endswith("y"):
+        return name[:-1] + "ies"
+    return name + ("es" if name.endswith("s") else "s")
 
 
 def distinct(pairs):
@@ -263,6 +281,7 @@ def approved(env, snapshot):
     check(env["enabled"] is True and env["bootstrap"] is True, "bootstrap disabled in Git")
     check(name in TARGETS and env["cluster"] == TARGETS[name] + "-primary", "unapproved target")
     check(env["region"] == "us-central1" and env["zone"] == "us-central1-a", "unapproved location")
+    public_domain(env)
     check(set(env["ranges"]) == {"master", "pods", "services", "nodes"}, "incomplete network")
     reserved = [ipaddress.IPv4Network(x) for x in MANAGEMENT_RANGES]
     for other, slug in TARGETS.items():
@@ -278,6 +297,22 @@ def approved(env, snapshot):
         )
         check(key != "master" or net.prefixlen == 28, "expected a /28 control plane range")
         reserved.append(net)
+
+
+def public_domain(env):
+    """Return the domain this environment serves to the internet, or an empty string."""
+    domain = env.get("publicDomain", "")
+    check(
+        domain == ""
+        or (
+            isinstance(domain, str)
+            and len(domain) <= 200
+            and re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.])+[a-z]{2,63}", domain)
+        ),
+        "invalid public domain",
+    )
+    check(domain == "" or env["environment"] == "production", "only production can be public")
+    return domain
 
 
 def resource(kind, name, spec=None, project=None, annotations=None):
@@ -473,7 +508,12 @@ def batches(cfg, env, installer_email, management_project):
     ]
     yield (
         "apis",
-        services(host, shared + ["container", "servicenetworking"])
+        services(
+            host,
+            shared
+            + ["container", "servicenetworking"]
+            + (["certificatemanager"] if public_domain(env) else []),
+        )
         + [api for project in billed[1:] for api in services(project, shared)],
     )
     yield "shared-vpc-host", [host_object("ComputeSharedVPCHostProject", f"{slug}-host", None)]
@@ -576,6 +616,80 @@ def batches(cfg, env, installer_email, management_project):
             )
         ],
     )
+    domain = public_domain(env)
+    if domain:
+        # One address, wildcard certificate and firewall serve every public route.
+        # The fleet chart's Gateway refers to them by this name.
+        edge = f"{slug}-edge"
+        owner = {"projectRef": {"name": host}}
+        wildcard = "*." + domain
+        yield (
+            "public-address",
+            [
+                host_object(
+                    "ComputeAddress",
+                    edge,
+                    {"location": "global", "addressType": "EXTERNAL", "ipVersion": "IPV4"},
+                ),
+                host_object(
+                    "ComputeSecurityPolicy",
+                    edge,
+                    {
+                        "type": "CLOUD_ARMOR",
+                        "rule": [
+                            {
+                                "action": "deny(403)",
+                                "priority": 1000,
+                                "description": "Block SQL injection.",
+                                "match": {
+                                    "expr": {
+                                        "expression": "evaluatePreconfiguredExpr('sqli-v33-stable')"
+                                    }
+                                },
+                            },
+                            {
+                                "action": "allow",
+                                "priority": 2147483647,
+                                "description": "Default rule.",
+                                "match": {
+                                    "versionedExpr": "SRC_IPS_V1",
+                                    "config": {"srcIpRanges": ["*"]},
+                                },
+                            },
+                        ],
+                    },
+                ),
+                # A record per project lets another project hold a certificate for this domain.
+                resource(
+                    "CertificateManagerDNSAuthorization",
+                    edge,
+                    {**owner, "domain": domain, "type": "PER_PROJECT_RECORD"},
+                ),
+                resource(
+                    "CertificateManagerCertificate",
+                    edge,
+                    {
+                        **owner,
+                        "location": "global",
+                        "managed": {
+                            "domains": [wildcard],
+                            "dnsAuthorizationsRefs": [{"name": edge}],
+                        },
+                    },
+                ),
+                resource("CertificateManagerCertificateMap", edge, dict(owner)),
+                resource(
+                    "CertificateManagerCertificateMapEntry",
+                    edge,
+                    {
+                        **owner,
+                        "mapRef": {"name": edge},
+                        "certificatesRefs": [{"name": edge}],
+                        "hostname": wildcard,
+                    },
+                ),
+            ],
+        )
     node_config = {
         "machineType": "e2-standard-2",
         "serviceAccountRef": {"name": node},
