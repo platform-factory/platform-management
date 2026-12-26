@@ -1,5 +1,5 @@
 {
-  "enabled": false,
+  "enabled": true,
   "bootstrap": false,
   "environment": "production",
   "cluster": "prod-primary",
@@ -12,6 +12,6 @@
     "services": "10.142.0.0/22",
     "master": "172.27.255.240/28"
   },
-  "domainRevision": "",
-  "registryDigest": ""
+  "domainRevision": "ca43423cb6102a29d2a95e23cae3d3ebd8474ed6",
+  "registryDigest": "0d5cd9ad4a3b8e429c096e60fd95c09394dcafafaee5896beabc081d84f5ddb9"
 }
