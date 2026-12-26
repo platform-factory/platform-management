@@ -59,7 +59,7 @@ if __name__ == "__main__":
             if environment == "production":
                 snapshot = cfg["registry"]
                 snapshot["domains"][0]["environments"].append(environment)
-                target.update(bootstrap=False, domainRevision=snapshot["revision"],
+                target.update(domainRevision=snapshot["revision"],
                               registryDigest=plan.registry_digest(snapshot))
             docs = resources(cfg, target)
             for doc in docs:
