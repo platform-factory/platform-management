@@ -27,7 +27,7 @@ def strict(schema):
 
 
 def get_schema(kind):
-    plural = kind.lower() + "s"
+    plural = plan.plural(kind)
     filename = plural + ".yaml"
     url = UPSTREAM + plural + "." + plan.GROUPS[kind] + ".cnrm.cloud.google.com.yaml"
     data = (args.cache / filename).read_bytes() if args.cache else urlopen(url, timeout=20).read()

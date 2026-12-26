@@ -37,7 +37,8 @@ rules:
     "resourcemanager" (list "projects")
     "serviceusage" (list "services")
     "iam" (list "iamserviceaccounts" "iampolicymembers")
-    "compute" (list "computenetworks" "computesubnetworks" "computefirewalls" "computerouters" "computerouternats" "computesharedvpchostprojects" "computesharedvpcserviceprojects")
+    "compute" (list "computenetworks" "computesubnetworks" "computefirewalls" "computerouters" "computerouternats" "computesharedvpchostprojects" "computesharedvpcserviceprojects" "computeaddresses" "computesecuritypolicies")
+    "certificatemanager" (list "certificatemanagerdnsauthorizations" "certificatemanagercertificates" "certificatemanagercertificatemaps" "certificatemanagercertificatemapentries")
     "container" (list "containerclusters" "containernodepools") }}
   - apiGroups: ["{{ $group }}.cnrm.cloud.google.com"]
     resources: {{ $resources | toJson }}

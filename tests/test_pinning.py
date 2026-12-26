@@ -41,6 +41,23 @@ class Pinning(unittest.TestCase):
         with self.assertRaises(ValueError):
             child.root(dict(cfg, fleetRevision="main"), "cluster")
 
+    def test_public_routes_move_with_the_root(self):
+        cfg = dict(settings(), environment="production")
+        cfg["registry"]["domains"][0]["environments"] = list(plan.TARGETS)
+        root = child.root(cfg, "cluster", "example.org")
+        root["metadata"].update(uid="example", resourceVersion="100")
+        root["status"] = {
+            "health": {"status": "Healthy"},
+            "sync": {"status": "Synced", "revision": "a" * 40},
+        }
+        args = ("production", "cluster", "a" * 40, "b" * 40, "example-enterprise")
+        patch = migration(root, *args)
+        path = "/spec/source/helm/valuesObject/publicRoutes/revision"
+        self.assertEqual(patch[-1], {"op": "replace", "path": path, "value": "b" * 40})
+        root["spec"]["source"]["helm"]["valuesObject"]["publicRoutes"]["revision"] = "c" * 40
+        with self.assertRaises(ValueError):
+            migration(root, *args)
+
     def test_child_installs_the_patched_argo_image(self):
         # The chart's own default is v3.4.6, which the December 2026 advisories cover.
         self.assertEqual(child.INSTALL_VALUES["global"], {"image": {"tag": "v3.4.19"}})

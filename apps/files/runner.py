@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from plan import HERE, NS, TARGETS, batches, check, environment, load
+from plan import HERE, NS, TARGETS, batches, check, environment, load, plural
 
 SA = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 FINGERPRINT = "platform.thecloudgeek.io/request-sha256"
@@ -30,7 +30,7 @@ def settings():
 
 
 def call(obj, create=False):
-    kind = obj["kind"].lower() + "s"
+    kind = plural(obj["kind"])
     url = f"https://kubernetes.default.svc/apis/{obj['apiVersion']}/namespaces/{NS}/{kind}"
     payload = json.dumps(obj).encode() if create else None
     if not create:

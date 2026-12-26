@@ -56,6 +56,30 @@ The Python jobs use pinned image digests and download checksum-verified Helm, ku
 4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. Future workload syncs remain manual on the child cluster. With both installers retired, verify that the `child-installer` and `environment-writer` Roles have empty rules.
 5. The conditional installer grant expires at its original cutoff. To revoke it early, verify the completed job, project, service account and exact condition. Retire only the matching Config Connector IAMPolicyMember with its existing abandon policy, then remove that exact conditional IAM binding. Check that the installer has no remaining Container Admin binding in the child project.
 
+### Public web addresses
+
+Only production can be public. Set `publicDomain` in [prod.json](apps/files/prod.json) to a domain you control, or remove it to keep production private. The writer then also creates, all named `prod-edge`:
+
+- A global IP address.
+- A certificate for every name directly under the domain.
+- A Cloud Armor web firewall that blocks SQL injection.
+
+The installer passes the domain to the production cluster, which adds the gateway. [edge-config](https://github.com/platform-factory/edge-config) decides which services get an address.
+
+Management does not change DNS. Once the writer finishes, read the two values and add both records where the domain's DNS is managed:
+
+```sh
+gcloud compute addresses describe prod-edge --global --project "$PLATFORM_PROJECT" --format='value(address)'
+gcloud certificate-manager dns-authorizations describe prod-edge --project "$PLATFORM_PROJECT" --format='value(dnsResourceRecord.name,dnsResourceRecord.data)'
+```
+
+| Name | Type | Value |
+|---|---|---|
+| `*.<publicDomain>` | A | The address |
+| The name the second command prints | CNAME | The value it prints |
+
+Google issues the certificate after the CNAME record is visible. HTTPS does not work before then. The load balancer and firewall cost money while they exist, even with no traffic.
+
 ### Retry and retirement
 
 For an incomplete handoff, follow the [installer window guide](scripts/installer-window.md). Secret updates alone do not trigger a sync. A retry with unchanged inputs verifies owner markers and resumes incomplete creation. There is no automatic access renewal.
@@ -73,7 +97,7 @@ python3 -m unittest discover -s tests -v
 python3 tests/check_schemas.py
 ```
 
-The second command fetches and verifies 13 [upstream CRDs](https://github.com/GoogleCloudPlatform/k8s-config-connector/tree/e054b6f9780990ef3e60aa0cd17be8fa964cfdc0/config/crds/resources) against the generated resources. For offline structural checks supply `--cache DIRECTORY` with the files in [schema-sha256.json](tests/schema-sha256.json). Neither test needs credentials or writes to a cluster. Generated fixtures contain synthetic project and billing IDs.
+The second command fetches and verifies 19 [upstream CRDs](https://github.com/GoogleCloudPlatform/k8s-config-connector/tree/e054b6f9780990ef3e60aa0cd17be8fa964cfdc0/config/crds/resources) against the generated resources. For offline structural checks supply `--cache DIRECTORY` with the files in [schema-sha256.json](tests/schema-sha256.json). Neither test needs credentials or writes to a cluster. Generated fixtures contain synthetic project and billing IDs.
 
 ### Private test with a reserved Orders project
 
