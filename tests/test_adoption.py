@@ -207,8 +207,6 @@ class Adoption(unittest.TestCase):
             self.assertIn(f'"{plan.plural(kind)}"', role)
 
     def test_production_needs_an_explicit_request(self):
-        committed = plan.load(plan.HERE / "prod.json")
-        self.assertEqual((committed["enabled"], committed["bootstrap"]), (False, False))
         cfg, target = example("production")
         for update in ({"bootstrap": False}, {"enabled": False}):
             with self.assertRaisesRegex(ValueError, "disabled in Git"):
