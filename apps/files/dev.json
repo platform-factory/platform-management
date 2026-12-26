@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "bootstrap": true,
+  "bootstrap": false,
   "environment": "development",
   "cluster": "dev-primary",
   "region": "us-central1",
