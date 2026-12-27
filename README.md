@@ -58,27 +58,37 @@ The Python jobs use pinned image digests and download checksum-verified Helm, ku
 
 ### Public web addresses
 
-Only production can be public. Set `publicDomain` in [prod.json](apps/files/prod.json) to a domain you control, or remove it to keep production private. The writer then also creates, all named `prod-edge`:
+Only production can be public. In [prod.json](apps/files/prod.json), set both fields, or remove both to keep production private:
+
+- `publicDomain`: a domain you control. This project uses `juniperbaylabs.com`, which belongs to a made-up company.
+- `publicClientCas`: the root certificates the gateway trusts. It refuses every caller without a client certificate that one of them signed. They are public. Keep every private key out of Git.
+
+Put a proxy that holds the client certificate in front of the gateway. [ADR-0029](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0029-cloudflare-in-front-of-production.md) explains why this project uses Cloudflare, and why visitors sign in there first.
+
+The writer then also creates, all named `prod-edge`:
 
 - A global IP address.
 - A certificate for every name directly under the domain.
 - A Cloud Armor web firewall that blocks SQL injection.
 
-The installer passes the domain to the production cluster, which adds the gateway. [edge-config](https://github.com/platform-factory/edge-config) decides which services get an address.
+The installer passes both fields to the production cluster, which adds the gateway. [edge-config](https://github.com/platform-factory/edge-config) decides which services get an address.
 
-Management does not change DNS. Once the writer finishes, read the two values and add both records where the domain's DNS is managed:
+Management does not change DNS or Cloudflare. Once the writer finishes, read the two values:
 
 ```sh
 gcloud compute addresses describe prod-edge --global --project "$PLATFORM_PROJECT" --format='value(address)'
 gcloud certificate-manager dns-authorizations describe prod-edge --project "$PLATFORM_PROJECT" --format='value(dnsResourceRecord.name,dnsResourceRecord.data)'
 ```
 
-| Name | Type | Value |
-|---|---|---|
-| `*.<publicDomain>` | A | The address |
-| The name the second command prints | CNAME | The value it prints |
+Then, where the domain's DNS is managed:
 
-Google issues the certificate after the CNAME record is visible. HTTPS does not work before then. The load balancer and firewall cost money while they exist, even with no traffic.
+1. Add the name the second command prints as a CNAME record with the value it prints. In Cloudflare, set it to DNS only. Keep it for good, because Google needs it to renew the certificate.
+2. Wait for Google to issue the certificate. HTTPS does not work before then.
+3. Call the address directly, with and without the client certificate. Stop here if a call without it gets any HTTP answer.
+4. In Cloudflare, set encryption to Full (strict), add the client certificate and its key as a zone certificate under Authenticated Origin Pulls, and add a sign-in rule for `*.<publicDomain>`.
+5. Add `*.<publicDomain>` as an A record with the address, set to Proxied.
+
+Do step 5 last. Until then the domain does not lead to the gateway. The load balancer and firewall cost money while they exist, even with no traffic.
 
 ### Retry and retirement
 

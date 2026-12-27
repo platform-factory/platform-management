@@ -156,9 +156,10 @@ class Adoption(unittest.TestCase):
 
     def test_production_matches_staging(self):
         def rendered(target, slug):
-            # Same request apart from the environment's name, network ranges and public domain.
+            # Same request apart from the environment's name, network ranges and public access.
             cfg, request = example(target)
-            request.pop("publicDomain", None)
+            for field in ("publicDomain", "publicClientCas"):
+                request.pop(field, None)
             text = json.dumps([resources(cfg, request), child.root(cfg, "cluster")])
             for name, cidr in request["ranges"].items():
                 text = text.replace(cidr, name + "-range")
@@ -172,10 +173,14 @@ class Adoption(unittest.TestCase):
     def test_only_production_is_public(self):
         cfg, request = example("production")
         domain = request["publicDomain"]
-        private = dict(request, publicDomain="")
+        private = dict(request, publicDomain="", publicClientCas=[])
         added = [r for r in resources(cfg, request) if r not in resources(cfg, private)]
         self.assertEqual(
-            sorted(r["kind"] for r in added), sorted([*plan.PUBLIC_GROUPS, "Service"])
+            sorted(r["kind"] for r in added), sorted([*plan.PUBLIC_GROUPS, "Service", "Service"])
+        )
+        apis = {r["metadata"]["name"] for r in added if r["kind"] == "Service"}
+        self.assertEqual(
+            apis, {"example-prod-platform-" + x for x in ("certificatemanager", "networksecurity")}
         )
         names = {r["metadata"]["name"] for r in added if r["kind"] != "Service"}
         self.assertEqual(names, {"prod-edge"})
@@ -188,9 +193,13 @@ class Adoption(unittest.TestCase):
         (certificate,) = [r for r in added if r["kind"] == "CertificateManagerCertificate"]
         self.assertEqual(certificate["spec"]["managed"]["domains"], ["*." + domain])
 
-        routes = child.root(cfg, "cluster", domain)["spec"]["source"]["helm"]["valuesObject"]
+        cas = request["publicClientCas"]
+        self.assertEqual(plan.public_routes(request), {"domain": domain, "clientCas": cas})
+        self.assertIsNone(plan.public_routes(private))
+        root = child.root(cfg, "cluster", plan.public_routes(request))
         self.assertEqual(
-            routes["publicRoutes"], {"domain": domain, "revision": cfg["fleetRevision"]}
+            root["spec"]["source"]["helm"]["valuesObject"]["publicRoutes"],
+            {"domain": domain, "clientCas": cas, "revision": cfg["fleetRevision"]},
         )
         for target, slug in (("development", "dev"), ("staging", "staging")):
             self.assertNotIn("publicDomain", plan.load(plan.HERE / (slug + ".json")))
@@ -200,6 +209,13 @@ class Adoption(unittest.TestCase):
         for bad in ("localhost", "https://example.org", "*.example.org", "Example.org", None, 1):
             with self.assertRaisesRegex(ValueError, "invalid public domain"):
                 resources(cfg, dict(request, publicDomain=bad))
+        # A public domain without its lock, or a lock without a domain, must not install.
+        key = cas[0].replace("CERTIFICATE", "PRIVATE KEY")
+        for bad in ([], None, cas[0], [key], [cas[0] + key], cas * 2, [cas[0] * 2], [1]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "certificate authority"):
+                resources(cfg, dict(request, publicClientCas=bad))
+        with self.assertRaisesRegex(ValueError, "certificate authority"):
+            resources(cfg, dict(request, publicDomain=""))
 
     def test_api_names_match_the_writer_role(self):
         role = (ROOT / "apps/templates/access.yaml").read_text()
