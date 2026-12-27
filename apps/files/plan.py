@@ -281,7 +281,7 @@ def approved(env, snapshot):
     check(env["enabled"] is True and env["bootstrap"] is True, "bootstrap disabled in Git")
     check(name in TARGETS and env["cluster"] == TARGETS[name] + "-primary", "unapproved target")
     check(env["region"] == "us-central1" and env["zone"] == "us-central1-a", "unapproved location")
-    public_domain(env)
+    public_routes(env)
     check(set(env["ranges"]) == {"master", "pods", "services", "nodes"}, "incomplete network")
     reserved = [ipaddress.IPv4Network(x) for x in MANAGEMENT_RANGES]
     for other, slug in TARGETS.items():
@@ -313,6 +313,30 @@ def public_domain(env):
     )
     check(domain == "" or env["environment"] == "production", "only production can be public")
     return domain
+
+
+def public_routes(env):
+    """Return what the child chart needs to serve the public domain, or None when private."""
+    domain = public_domain(env)
+    cas = env.get("publicClientCas", [])
+    # The gateway admits only callers whose certificate one of these authorities signed.
+    check(
+        isinstance(cas, list)
+        and len(cas) <= 8
+        and all(
+            isinstance(ca, str)
+            and len(ca) <= 8192
+            and re.fullmatch(
+                r"-----BEGIN CERTIFICATE-----\n(?:[A-Za-z0-9+/=]+\n)+-----END CERTIFICATE-----\n?",
+                ca,
+            )
+            for ca in cas
+        )
+        and len(set(cas)) == len(cas),
+        "invalid client certificate authority",
+    )
+    check(bool(cas) == bool(domain), "a public domain needs a client certificate authority")
+    return {"domain": domain, "clientCas": cas} if domain else None
 
 
 def resource(kind, name, spec=None, project=None, annotations=None):
@@ -512,7 +536,8 @@ def batches(cfg, env, installer_email, management_project):
             host,
             shared
             + ["container", "servicenetworking"]
-            + (["certificatemanager"] if public_domain(env) else []),
+            # GKE enforces the client certificate check through networksecurity.
+            + (["certificatemanager", "networksecurity"] if public_domain(env) else []),
         )
         + [api for project in billed[1:] for api in services(project, shared)],
     )

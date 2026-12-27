@@ -19,7 +19,7 @@ from plan import (
     environment,
     pin,
     project_ids,
-    public_domain,
+    public_routes,
     resource,
     validate_bootstrap,
 )
@@ -87,16 +87,13 @@ def tools():
         Path(item).chmod(0o700)
 
 
-def root(cfg, cluster_id, domain=""):
+def root(cfg, cluster_id, routes=None):
     check(pin(cfg.get("fleetRevision")), "immutable fleet revision required")
     helm = {"valuesObject": child_values(cfg)}
     owner = helm["valuesObject"]["gitOwner"]
-    if domain:
+    if routes:
         # Routes render from the same reviewed revision as the cluster's root.
-        helm["valuesObject"]["publicRoutes"] = {
-            "domain": domain,
-            "revision": cfg["fleetRevision"],
-        }
+        helm["valuesObject"]["publicRoutes"] = dict(routes, revision=cfg["fleetRevision"])
     if environment(cfg) != "development":
         helm["valueFiles"] = [f"values-{environment(cfg)}.yaml"]
     return {
@@ -217,8 +214,8 @@ def wait_for_nodes():
         time.sleep(10)
 
 
-def install(cfg, cluster_id, domain=""):
-    desired = root(cfg, cluster_id, domain)
+def install(cfg, cluster_id, routes=None):
+    desired = root(cfg, cluster_id, routes)
     wait_for_nodes()
     ns = kubectl("get", "ns", "argocd", "--ignore-not-found", "-o", "json")
     if ns:
@@ -303,7 +300,7 @@ def main():
     with tempfile.TemporaryDirectory() as path:
         os.chdir(path)
         tools()
-        install(cfg, connect(cfg, env), public_domain(env))
+        install(cfg, connect(cfg, env), public_routes(env))
 
 
 if __name__ == "__main__":

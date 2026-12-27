@@ -3,9 +3,14 @@
 import argparse
 import json
 import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "apps/files"))
+import plan  # noqa: E402
 
 
-def migration(root, environment, cluster, old, new, owner):
+def migration(root, environment, cluster, old, new, owner, public=None):
     meta, spec = root["metadata"], root["spec"]
     source, status = spec["source"], root["status"]
     values = source["helm"]["valuesObject"]
@@ -49,6 +54,8 @@ def migration(root, environment, cluster, old, new, owner):
     routes = values.get("publicRoutes")
     if routes and routes["revision"] != old:
         raise ValueError("public routes follow a different revision")
+    if bool(routes) != bool(public):
+        raise ValueError("this helper cannot make a cluster public or private")
     return [
         {
             "op": "test",
@@ -62,8 +69,9 @@ def migration(root, environment, cluster, old, new, owner):
         [
             {
                 "op": "replace",
-                "path": "/spec/source/helm/valuesObject/publicRoutes/revision",
-                "value": new,
+                # The domain and trusted authorities come from Git, with the chart that reads them.
+                "path": "/spec/source/helm/valuesObject/publicRoutes",
+                "value": dict(public, revision=new),
             }
         ]
         if routes
@@ -86,6 +94,7 @@ if __name__ == "__main__":
                 args.old,
                 args.new,
                 args.owner,
+                plan.public_routes(plan.load(plan.HERE / (plan.TARGETS[args.environment] + ".json"))),
             ),
             indent=2,
         )
