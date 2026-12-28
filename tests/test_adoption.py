@@ -190,6 +190,21 @@ class Adoption(unittest.TestCase):
                     self.assertIn("prod-edge", json.dumps(row["spec"][ref]))
             if row["kind"].startswith("CertificateManager"):
                 self.assertEqual(row["spec"]["projectRef"], {"name": "example-prod-platform"})
+        (firewall,) = [r for r in added if r["kind"] == "ComputeSecurityPolicy"]
+        block = firewall["spec"]["rule"][0]
+        # Google ignores exceptions unless the rule uses this newer function.
+        self.assertEqual(
+            block["match"]["expr"]["expression"], "evaluatePreconfiguredWaf('sqli-v33-stable')"
+        )
+        self.assertEqual(
+            block["preconfiguredWafConfig"]["exclusion"],
+            [
+                {
+                    "targetRuleSet": "sqli-v33-stable",
+                    "requestCookie": [{"operator": "EQUALS", "value": "CF_Authorization"}],
+                }
+            ],
+        )
         (certificate,) = [r for r in added if r["kind"] == "CertificateManagerCertificate"]
         self.assertEqual(certificate["spec"]["managed"]["domains"], ["*." + domain])
 
