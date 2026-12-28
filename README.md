@@ -69,7 +69,7 @@ The writer then also creates, all named `prod-edge`:
 
 - A global IP address.
 - A certificate for every name directly under the domain.
-- A Cloud Armor web firewall that blocks SQL injection. It skips Cloudflare's sign-in cookie, whose random token looks like an attack, and checks everything else.
+- A Cloud Armor web firewall that blocks SQL injection. It skips Cloudflare's sign-in cookie, whose random token looks like an attack, and checks everything else. Cloudflare checks that cookie only on addresses that require sign-in. Before you open an address to everyone, confirm that its service reads no cookies. If it does, give it a firewall policy without this exception.
 
 The installer passes both fields to the production cluster, which adds the gateway. [edge-config](https://github.com/platform-factory/edge-config) decides which services get an address.
 
