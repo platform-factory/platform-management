@@ -29,6 +29,26 @@ MANAGEMENT_RANGES = ("10.240.0.0/24", "10.241.0.0/19", "10.242.0.0/22", "172.30.
 PRIVATE_RANGES = tuple(
     map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 )
+# Cloudflare's IPv4 addresses, copied from https://www.cloudflare.com/ips-v4 on
+# 28 December 2026. Keep this current: once the rule below is enforced, visitors who
+# arrive through a range missing from this list are refused.
+CLOUDFLARE_RANGES = (
+    "173.245.48.0/20",
+    "103.21.244.0/22",
+    "103.22.200.0/22",
+    "103.31.4.0/22",
+    "141.101.64.0/18",
+    "108.162.192.0/18",
+    "190.93.240.0/20",
+    "188.114.96.0/20",
+    "197.234.240.0/22",
+    "198.41.128.0/17",
+    "162.158.0.0/15",
+    "104.16.0.0/13",
+    "104.24.0.0/14",
+    "172.64.0.0/13",
+    "131.0.72.0/22",
+)
 ANNOTATION = "cnrm.cloud.google.com/"
 GROUPS = {
     "Project": "resourcemanager",
@@ -682,6 +702,37 @@ def batches(cfg, env, installer_email, management_project):
                                             ],
                                         }
                                     ]
+                                },
+                            },
+                            # These come after the attack check, because the first match wins.
+                            # A rule holds at most 10 ranges, so the list needs two.
+                            {
+                                "action": "allow",
+                                "priority": 2000,
+                                "description": "Allow Cloudflare, part 1.",
+                                "match": {
+                                    "versionedExpr": "SRC_IPS_V1",
+                                    "config": {"srcIpRanges": list(CLOUDFLARE_RANGES[:10])},
+                                },
+                            },
+                            {
+                                "action": "allow",
+                                "priority": 2001,
+                                "description": "Allow Cloudflare, part 2.",
+                                "match": {
+                                    "versionedExpr": "SRC_IPS_V1",
+                                    "config": {"srcIpRanges": list(CLOUDFLARE_RANGES[10:])},
+                                },
+                            },
+                            # Log only for now. Remove "preview" to start refusing.
+                            {
+                                "action": "deny(403)",
+                                "priority": 3000,
+                                "description": "Refuse everyone else.",
+                                "preview": True,
+                                "match": {
+                                    "versionedExpr": "SRC_IPS_V1",
+                                    "config": {"srcIpRanges": ["*"]},
                                 },
                             },
                             {

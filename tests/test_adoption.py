@@ -1,6 +1,7 @@
 """Adoption requests are data. No external calls."""
 
 import copy
+import ipaddress
 import json
 import os
 import re
@@ -205,6 +206,26 @@ class Adoption(unittest.TestCase):
                 }
             ],
         )
+        # The first match wins, so allowing Cloudflare before the attack check would skip it.
+        rules = firewall["spec"]["rule"]
+        self.assertEqual(
+            [(r["priority"], r["action"], r.get("preview", False)) for r in rules],
+            [
+                (1000, "deny(403)", False),
+                (2000, "allow", False),
+                (2001, "allow", False),
+                (3000, "deny(403)", True),
+                (2147483647, "allow", False),
+            ],
+        )
+        allowed = [r["match"]["config"]["srcIpRanges"] for r in rules[1:3]]
+        self.assertEqual(sum(allowed, []), list(plan.CLOUDFLARE_RANGES))
+        for ranges in allowed:
+            self.assertTrue(1 <= len(ranges) <= 10, "Google accepts at most 10 ranges in a rule")
+        for value in plan.CLOUDFLARE_RANGES:
+            self.assertTrue(ipaddress.IPv4Network(value).is_global, value)
+        for rule in rules[3:]:
+            self.assertEqual(rule["match"]["config"]["srcIpRanges"], ["*"])
         (certificate,) = [r for r in added if r["kind"] == "CertificateManagerCertificate"]
         self.assertEqual(certificate["spec"]["managed"]["domains"], ["*." + domain])
 
