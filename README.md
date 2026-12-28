@@ -69,7 +69,7 @@ The writer then also creates, all named `prod-edge`:
 
 - A global IP address.
 - A certificate for every name directly under the domain.
-- A Cloud Armor web firewall that blocks SQL injection.
+- A Cloud Armor web firewall that blocks SQL injection. It skips Cloudflare's sign-in cookie, whose random token looks like an attack, and checks everything else.
 
 The installer passes both fields to the production cluster, which adds the gateway. [edge-config](https://github.com/platform-factory/edge-config) decides which services get an address.
 
@@ -83,12 +83,12 @@ gcloud certificate-manager dns-authorizations describe prod-edge --project "$PLA
 Then, where the domain's DNS is managed:
 
 1. Add the name the second command prints as a CNAME record with the value it prints. In Cloudflare, set it to DNS only. Keep it for good, because Google needs it to renew the certificate.
-2. Wait for Google to issue the certificate. HTTPS does not work before then.
+2. Wait for Google to issue the certificate. HTTPS does not work before then. The writer asks for the certificate before your record exists, so Google's first check can fail. Google tries again by itself, which took about 40 minutes in December 2026. Do not delete anything while you wait.
 3. Call the address directly, with and without the client certificate. Stop here if a call without it gets any HTTP answer.
 4. In Cloudflare, set encryption to Full (strict), add the client certificate and its key as a zone certificate under Authenticated Origin Pulls, and add a sign-in rule for `*.<publicDomain>`.
 5. Add `*.<publicDomain>` as an A record with the address, set to Proxied.
 
-Do step 5 last. Until then the domain does not lead to the gateway. The load balancer and firewall cost money while they exist, even with no traffic.
+Do step 5 last. Until then the domain does not lead to the gateway. Test again when the first service is published, while signed in: the web firewall only sees traffic once a service has an address. The load balancer and firewall cost money while they exist, even with no traffic.
 
 ### Retry and retirement
 
