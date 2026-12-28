@@ -668,8 +668,20 @@ def batches(cfg, env, installer_email, management_project):
                                 "description": "Block SQL injection.",
                                 "match": {
                                     "expr": {
-                                        "expression": "evaluatePreconfiguredExpr('sqli-v33-stable')"
+                                        "expression": "evaluatePreconfiguredWaf('sqli-v33-stable')"
                                     }
+                                },
+                                # Cloudflare's sign-in cookie is a long random token that
+                                # looks like SQL injection. Everything else is still checked.
+                                "preconfiguredWafConfig": {
+                                    "exclusion": [
+                                        {
+                                            "targetRuleSet": "sqli-v33-stable",
+                                            "requestCookie": [
+                                                {"operator": "EQUALS", "value": "CF_Authorization"}
+                                            ],
+                                        }
+                                    ]
                                 },
                             },
                             {
