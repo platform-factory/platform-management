@@ -4,6 +4,8 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from pathlib import Path
+import time
+from urllib.error import HTTPError
 from urllib.request import urlopen
 
 import jsonschema
@@ -26,11 +28,22 @@ def strict(schema):
         strict(schema["items"])
 
 
+def download(url):
+    # GitHub's file server answers 503 when it is busy, so try again before giving up.
+    for wait in (2, 5, 10, 20, None):
+        try:
+            return urlopen(url, timeout=20).read()
+        except HTTPError as exc:
+            if exc.code < 500 or wait is None:
+                raise
+            time.sleep(wait)
+
+
 def get_schema(kind):
     plural = plan.plural(kind)
     filename = plural + ".yaml"
     url = UPSTREAM + plural + "." + plan.GROUPS[kind] + ".cnrm.cloud.google.com.yaml"
-    data = (args.cache / filename).read_bytes() if args.cache else urlopen(url, timeout=20).read()
+    data = (args.cache / filename).read_bytes() if args.cache else download(url)
     plan.check(hashlib.sha256(data).hexdigest() == hashes[filename], "incorrect hash for " + kind)
     obj = yaml.safe_load(data)["spec"]
     plan.check(

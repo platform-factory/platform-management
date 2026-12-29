@@ -71,6 +71,10 @@ The writer then also creates, all named `prod-edge`:
 - A certificate for every name directly under the domain.
 - A Cloud Armor web firewall that blocks SQL injection. It skips Cloudflare's sign-in cookie, whose random token looks like an attack, and checks everything else. Cloudflare checks that cookie only on addresses that require sign-in. Before you open an address to everyone, confirm that its service reads no cookies. If it does, give it a firewall policy without this exception.
 
+  The firewall also logs, but does not yet refuse, requests that come from outside Cloudflare's addresses. This is a backup in case the client certificate's key leaks. It cannot replace the certificate, because every Cloudflare customer shares those addresses. If you use another proxy, replace `CLOUDFLARE_RANGES` in [plan.py](apps/files/plan.py) with its addresses.
+
+  To see what it would refuse, search the platform project's logs for `jsonPayload.previewSecurityPolicy.outcome="DENY"`. Before you enforce it, sign in from several places, confirm that search finds none of those visits, and compare the ranges with [Cloudflare's list](https://www.cloudflare.com/ips-v4). Once it is enforced, a missing range means some visitors get a 403.
+
 The installer passes both fields to the production cluster, which adds the gateway. [edge-config](https://github.com/platform-factory/edge-config) decides which services get an address.
 
 Management does not change DNS or Cloudflare. Once the writer finishes, read the two values:
