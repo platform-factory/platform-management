@@ -90,6 +90,16 @@ Then, where the domain's DNS is managed:
 
 Do step 5 last. Until then the domain does not lead to the gateway. Test again when the first service is published, while signed in: the web firewall only sees traffic once a service has an address. The load balancer and firewall cost money while they exist, even with no traffic.
 
+### Spot machines
+
+Set `spot` to `true` in an environment's declaration to run it on Spot machines. They cost less, but Google can take them back at any time. Development and staging use them, and production does not. [ADR-0030](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0030-spot-machines-outside-production.md) explains why.
+
+A Spot pool is named `<cluster>-spot` instead of `<cluster>-pool`, because Google cannot switch an existing pool. Changing `spot` later therefore adds a pool and leaves the old one running. To finish the move:
+
+1. Wait for the new pool to be Ready, then drain the old machine and run the environment's live test.
+2. Delete the old `ContainerNodePool` object in the management cluster. Its abandon policy leaves the pool itself in place.
+3. Delete the old pool in Google Cloud. If you do this before step 2, Config Connector creates it again.
+
 ### Retry and retirement
 
 For an incomplete handoff, follow the [installer window guide](scripts/installer-window.md). Secret updates alone do not trigger a sync. A retry with unchanged inputs verifies owner markers and resumes incomplete creation. There is no automatic access renewal.

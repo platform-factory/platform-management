@@ -281,6 +281,7 @@ def approved(env, snapshot):
     check(env["enabled"] is True and env["bootstrap"] is True, "bootstrap disabled in Git")
     check(name in TARGETS and env["cluster"] == TARGETS[name] + "-primary", "unapproved target")
     check(env["region"] == "us-central1" and env["zone"] == "us-central1-a", "unapproved location")
+    check(isinstance(env.get("spot", False), bool), "spot must be true or false")
     public_routes(env)
     check(set(env["ranges"]) == {"master", "pods", "services", "nodes"}, "incomplete network")
     reserved = [ipaddress.IPv4Network(x) for x in MANAGEMENT_RANGES]
@@ -779,7 +780,9 @@ def batches(cfg, env, installer_email, management_project):
         [
             host_object(
                 "ContainerNodePool",
-                env["cluster"] + "-pool",
+                # Google cannot switch a pool to Spot, so a Spot pool gets its own name.
+                # It can then start before the old pool is removed.
+                env["cluster"] + ("-spot" if env.get("spot") else "-pool"),
                 {
                     "clusterRef": {"name": env["cluster"]},
                     "location": region,
@@ -790,6 +793,7 @@ def batches(cfg, env, installer_email, management_project):
                     "nodeConfig": {
                         **node_config,
                         "workloadMetadataConfig": {"mode": "GKE_METADATA"},
+                        **({"spot": True} if env.get("spot") else {}),
                     },
                 },
             )
