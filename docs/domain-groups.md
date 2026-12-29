@@ -53,7 +53,7 @@ that environment. Use `environment-settings` for development and
 `environment-settings-prod` for production. The writer configures the cluster
 with `gke-security-groups@example.org` in this example. Two IAMPolicyMember
 objects target `group:team@example.org`. The child root passes `team@example.org`
-to the [workload chart](https://github.com/platform-factory/platform-config/tree/main/fleet/dev)
+to the [fleet chart](https://github.com/platform-factory/platform-config/tree/main/fleet/dev)
 as `approvedDomains[].groupEmail`.
 
 ## Clusters originally installed without groups
