@@ -132,8 +132,8 @@ Until the handoff they do nothing, and nothing reports that.
 
 Review the values diff against the specific child and chart revision. Strict mode
 requires every domain to include bindings, even if empty. They do not choose which
-services run. Only secrets and telemetry in platform-config still read them. Derive
-ownerGroup from the domain's record. Keep groupEmail in the approved per-environment
+services run. Only secrets and telemetry in platform-config still use them, but a
+wrong row still stops the render. Derive ownerGroup from the domain's record. Keep groupEmail in the approved per-environment
 settings. Do not transfer old cloud groups to a new owner. Review revocation and
 replacement separately. A principal in one mapping can be absent from the others.
 Enterprise identity administration owns MFA coverage and account recovery evidence.
