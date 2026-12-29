@@ -5,6 +5,7 @@
   "cluster": "dev-primary",
   "region": "us-central1",
   "zone": "us-central1-a",
+  "spot": true,
   "ranges": {
     "nodes": "10.120.0.0/24",
     "pods": "10.121.0.0/19",

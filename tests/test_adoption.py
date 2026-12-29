@@ -157,9 +157,10 @@ class Adoption(unittest.TestCase):
 
     def test_production_matches_staging(self):
         def rendered(target, slug):
-            # Same request apart from the environment's name, network ranges and public access.
+            # Same request apart from the environment's name, network ranges, public access
+            # and Spot machines.
             cfg, request = example(target)
-            for field in ("publicDomain", "publicClientCas"):
+            for field in ("publicDomain", "publicClientCas", "spot"):
                 request.pop(field, None)
             text = json.dumps([resources(cfg, request), child.root(cfg, "cluster")])
             for name, cidr in request["ranges"].items():
@@ -170,6 +171,23 @@ class Adoption(unittest.TestCase):
             return re.sub(r"(installer-|bootstrap-)[0-9a-f]{10}", r"\1window", text)
 
         self.assertEqual(rendered("production", "prod"), rendered("staging", "staging"))
+
+    def test_only_production_keeps_regular_machines(self):
+        for target, name, spot in (
+            ("development", "dev-primary-spot", True),
+            ("staging", "staging-primary-spot", True),
+            ("production", "prod-primary-pool", False),
+        ):
+            cfg, request = example(target)
+            docs = resources(cfg, request)
+            (pool,) = [d for d in docs if d["kind"] == "ContainerNodePool"]
+            (cluster,) = [d for d in docs if d["kind"] == "ContainerCluster"]
+            self.assertEqual(pool["metadata"]["name"], name)
+            self.assertEqual(pool["spec"]["nodeConfig"].get("spot", False), spot)
+            # The writer refuses a changed cluster request, so Spot belongs to the pool only.
+            self.assertNotIn("spot", cluster["spec"]["nodeConfig"])
+            with self.assertRaisesRegex(ValueError, "spot must be"):
+                resources(cfg, dict(request, spot="true"))
 
     def test_only_production_is_public(self):
         cfg, request = example("production")
