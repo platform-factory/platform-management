@@ -39,6 +39,9 @@ class Environments(unittest.TestCase):
             ),
         ]
         cfg = dict(settings(), installerExpiresAt="2030-01-01T04:00:00Z")
+        # These requests date from before development used Spot machines.
+        target = env()
+        target.pop("spot")
         # The new root has explicit adopter ownership, an immutable revision and manual sync.
         # The create-only infrastructure requests below must retain their original hashes.
         self.assertEqual(
@@ -49,7 +52,7 @@ class Environments(unittest.TestCase):
         validate = plan.validate
         with patch.object(plan, "validate", lambda cfg: validate(cfg, now=now)):
             for changes, expected in cases:
-                rows = list(plan.batches(dict(cfg, **changes), env(), INSTALLER, PROJECT))
+                rows = list(plan.batches(dict(cfg, **changes), target, INSTALLER, PROJECT))
                 self.assertEqual(digest(rows), expected)
 
     def test_staging_is_separate(self):
