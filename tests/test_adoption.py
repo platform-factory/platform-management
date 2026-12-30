@@ -1,14 +1,19 @@
 """Adoption requests are data. No external calls."""
 
 import copy
-import ipaddress
 import json
 import os
+from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_handoff import ROOT, child, env, plan, resources, runner, settings
+import yaml
+
+from test_handoff import INSTALLER, PROJECT, ROOT, child, env, plan, resources, runner, settings
 
 
 def example(target="development"):
@@ -63,7 +68,6 @@ class Adoption(unittest.TestCase):
                 {o["spec"]["projectRef"]["name"] for o in select("ComputeSharedVPCServiceProject")},
                 expected,
             )
-            self.assertEqual(len(select("ComputeNetwork")), 1)
             self.assertEqual(len(select("ContainerCluster")), 1)
             grants = {
                 (
@@ -195,58 +199,17 @@ class Adoption(unittest.TestCase):
         private = dict(request, publicDomain="", publicClientCas=[])
         added = [r for r in resources(cfg, request) if r not in resources(cfg, private)]
         self.assertEqual(
-            sorted(r["kind"] for r in added), sorted([*plan.PUBLIC_GROUPS, "Service", "Service"])
+            {(r["kind"], r["metadata"]["name"]) for r in added},
+            {
+                ("Service", "example-prod-platform-" + x)
+                for x in ("certificatemanager", "networksecurity")
+            },
         )
-        apis = {r["metadata"]["name"] for r in added if r["kind"] == "Service"}
-        self.assertEqual(
-            apis, {"example-prod-platform-" + x for x in ("certificatemanager", "networksecurity")}
-        )
-        names = {r["metadata"]["name"] for r in added if r["kind"] != "Service"}
-        self.assertEqual(names, {"prod-edge"})
-        for row in added:
-            for ref in ("mapRef", "certificatesRefs"):
-                if ref in row["spec"]:
-                    self.assertIn("prod-edge", json.dumps(row["spec"][ref]))
-            if row["kind"].startswith("CertificateManager"):
-                self.assertEqual(row["spec"]["projectRef"], {"name": "example-prod-platform"})
-        (firewall,) = [r for r in added if r["kind"] == "ComputeSecurityPolicy"]
-        block = firewall["spec"]["rule"][0]
-        # Google ignores exceptions unless the rule uses this newer function.
-        self.assertEqual(
-            block["match"]["expr"]["expression"], "evaluatePreconfiguredWaf('sqli-v33-stable')"
-        )
-        self.assertEqual(
-            block["preconfiguredWafConfig"]["exclusion"],
-            [
-                {
-                    "targetRuleSet": "sqli-v33-stable",
-                    "requestCookie": [{"operator": "EQUALS", "value": "CF_Authorization"}],
-                }
-            ],
-        )
-        # The first match wins, so allowing Cloudflare before the attack check would skip it.
-        rules = firewall["spec"]["rule"]
-        self.assertEqual(
-            [(r["priority"], r["action"], r.get("preview", False)) for r in rules],
-            [
-                (1000, "deny(403)", False),
-                (2000, "allow", False),
-                (2001, "allow", False),
-                (3000, "deny(403)", True),
-                (2147483647, "allow", False),
-            ],
-        )
-        allowed = [r["match"]["config"]["srcIpRanges"] for r in rules[1:3]]
-        self.assertEqual(sum(allowed, []), list(plan.CLOUDFLARE_RANGES))
-        for ranges in allowed:
-            self.assertTrue(1 <= len(ranges) <= 10, "Google accepts at most 10 ranges in a rule")
-        for value in plan.CLOUDFLARE_RANGES:
-            self.assertTrue(ipaddress.IPv4Network(value).is_global, value)
-        for rule in rules[3:]:
-            self.assertEqual(rule["match"]["config"]["srcIpRanges"], ["*"])
-        (certificate,) = [r for r in added if r["kind"] == "CertificateManagerCertificate"]
-        self.assertEqual(certificate["spec"]["managed"]["domains"], ["*." + domain])
-
+        # platform-network creates these. The writer waits for them only if there is a domain.
+        waits = plan.standing_network(cfg, request)
+        extra = [r for r in waits if r not in plan.standing_network(cfg, private)]
+        self.assertCountEqual([r["kind"] for r in extra], plan.PUBLIC_NETWORK)
+        self.assertEqual({r["metadata"]["name"] for r in extra}, {"prod-edge"})
         cas = request["publicClientCas"]
         self.assertEqual(plan.public_routes(request), {"domain": domain, "clientCas": cas})
         self.assertIsNone(plan.public_routes(private))
@@ -271,10 +234,37 @@ class Adoption(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "certificate authority"):
             resources(cfg, dict(request, publicDomain=""))
 
-    def test_api_names_match_the_writer_role(self):
-        role = (ROOT / "apps/templates/access.yaml").read_text()
-        for kind in plan.GROUPS:
-            self.assertIn(f'"{plan.plural(kind)}"', role)
+    def test_writer_role_matches_the_plan(self):
+        with tempfile.TemporaryDirectory() as path:
+            chart = Path(path) / "apps"
+            shutil.copytree(ROOT / "apps", chart)
+            (chart / "files/dev.json").write_text(json.dumps(env()))
+            values = (
+                f"gitOwner=example-enterprise,managementProject={PROJECT},installerEmail={INSTALLER},"
+                f"kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com"
+            )
+            helm = [os.environ.get("HELM", "helm"), "template", "management-root", str(chart)]
+            docs = yaml.safe_load_all(subprocess.check_output([*helm, "--set", values]))
+            (role,) = [
+                d
+                for d in docs
+                if d["kind"] == "Role"
+                and (d["metadata"]["namespace"], d["metadata"]["name"])
+                == ("environments", "environment-writer")
+            ]
+        verbs = {
+            (rule["apiGroups"][0].partition(".")[0], name): rule["verbs"]
+            for rule in role["rules"]
+            for name in rule["resources"]
+        }
+        creates = {(group, plan.plural(kind)): ["create", "get"] for kind, group in plan.GROUPS.items()}
+        waits = {
+            (row["apiVersion"].partition(".")[0], plan.plural(row["kind"])): ["get"]
+            for row in plan.standing_network(*example("production"))
+        }
+        self.assertEqual(len(waits), 12)
+        self.assertEqual(verbs, creates | waits)
+        self.assertEqual(sum(len(rule["resources"]) for rule in role["rules"]), len(verbs))
 
     def test_production_needs_an_explicit_request(self):
         cfg, target = example("production")

@@ -27,16 +27,17 @@ def stage():
 class Environments(unittest.TestCase):
     def test_existing_development_requests(self):
         # Pre-staging ordered requests, including each input to the writer's request hash.
-        # Without the two machine grants, which moved to platform-access in December 2026.
+        # Without the two machine grants, which moved to platform-access in December 2026, and
+        # without the network, which moved to platform-network later that month.
         cases = [
-            ({}, "1087f3545ec2c8a4c9d9b28e360bca8b61076b57a7853293bd4b61ed73f91852"),
+            ({}, "edd0cea543b3313ca0f5516fd6dc75e61608f56ef3d58eb08f2914590966f72a"),
             (
                 {"reserveOrdersOnly": True},
-                "0dcb0a295dbc7a039ed0e1a1632707f6a47f0957d9fe57d9bdd30f9a87527611",
+                "5d0b6d1b7d9e6608340fc0dc4a4c38b53ed740e353a7eeca7a9144d487fedda2",
             ),
             (
                 {"groups": {"orders-engineering": "orders@example.org"}},
-                "c5b7f2a3f8113fdb50a25070b6487f29da55445726b06182476a8a9060fc4bcb",
+                "ba51e6f719fb71dc1816d0bc4816982c74971eef53858a885f3dc792ebc098df",
             ),
         ]
         cfg = dict(settings(), installerExpiresAt="2030-01-01T04:00:00Z")
@@ -60,7 +61,7 @@ class Environments(unittest.TestCase):
         cfg = stage()
         dev = resources(dict(cfg, environment="development"))
         docs = resources(cfg, env("staging"))
-        self.assertEqual(len(docs), 31)
+        self.assertEqual(len(docs), 25)
 
         def ids(rows):
             return {(obj["kind"], obj["metadata"]["name"]) for obj in rows}
@@ -71,8 +72,6 @@ class Environments(unittest.TestCase):
         self.assertEqual((host, orders), ("example-staging-platform", "example-staging-orders"))
         for kind in (
             "ContainerCluster",
-            "ComputeNetwork",
-            "ComputeSharedVPCHostProject",
             "ComputeSharedVPCServiceProject",
             "ContainerNodePool",
         ):
@@ -105,7 +104,7 @@ class Environments(unittest.TestCase):
         )
         cfg["groups"] = {"orders-engineering": "orders@example.org"}
         with_group = resources(cfg, env("staging"))
-        self.assertEqual(len(with_group), 33)
+        self.assertEqual(len(with_group), 27)
         self.assertEqual(
             plan.child_values(cfg)["approvedDomains"][0]["groupEmail"], "orders@example.org"
         )

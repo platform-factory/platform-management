@@ -30,26 +30,6 @@ MANAGEMENT_RANGES = ("10.240.0.0/24", "10.241.0.0/19", "10.242.0.0/22", "172.30.
 PRIVATE_RANGES = tuple(
     map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 )
-# Cloudflare's IPv4 addresses, copied from https://www.cloudflare.com/ips-v4 on
-# 28 December 2026. Keep this current: once the rule below is enforced, visitors who
-# arrive through a range missing from this list are refused.
-CLOUDFLARE_RANGES = (
-    "173.245.48.0/20",
-    "103.21.244.0/22",
-    "103.22.200.0/22",
-    "103.31.4.0/22",
-    "141.101.64.0/18",
-    "108.162.192.0/18",
-    "190.93.240.0/20",
-    "188.114.96.0/20",
-    "197.234.240.0/22",
-    "198.41.128.0/17",
-    "162.158.0.0/15",
-    "104.16.0.0/13",
-    "104.24.0.0/14",
-    "172.64.0.0/13",
-    "131.0.72.0/22",
-)
 ANNOTATION = "cnrm.cloud.google.com/"
 GROUPS = {
     "Project": "resourcemanager",
@@ -58,29 +38,26 @@ GROUPS = {
     "IAMPolicyMember": "iam",
     "ContainerCluster": "container",
     "ContainerNodePool": "container",
-    **{
-        f"Compute{x}": "compute"
-        for x in (
-            "Network",
-            "Subnetwork",
-            "Router",
-            "RouterNAT",
-            "Firewall",
-            "SharedVPCHostProject",
-            "SharedVPCServiceProject",
-        )
-    },
+    "ComputeSharedVPCServiceProject": "compute",
 }
-# Only an environment with a public domain uses these.
-PUBLIC_GROUPS = {
-    "ComputeAddress": "compute",
-    "ComputeSecurityPolicy": "compute",
-    "CertificateManagerDNSAuthorization": "certificatemanager",
-    "CertificateManagerCertificate": "certificatemanager",
-    "CertificateManagerCertificateMap": "certificatemanager",
-    "CertificateManagerCertificateMapEntry": "certificatemanager",
+# The platform-network repository lists these. The runner reads them and never creates them.
+NETWORK = {
+    "ComputeSharedVPCHostProject": "host",
+    "ComputeNetwork": "vpc",
+    "ComputeSubnetwork": "subnet",
+    "ComputeRouter": "router",
+    "ComputeRouterNAT": "nat",
+    "ComputeFirewall": "health",
 }
-GROUPS |= PUBLIC_GROUPS
+# It also lists these for an environment with a public domain, all under one name.
+PUBLIC_NETWORK = (
+    "ComputeAddress",
+    "ComputeSecurityPolicy",
+    "CertificateManagerDNSAuthorization",
+    "CertificateManagerCertificate",
+    "CertificateManagerCertificateMap",
+    "CertificateManagerCertificateMapEntry",
+)
 
 
 def check(condition, error):
@@ -513,6 +490,34 @@ def standing_grants(cfg):
     ]
 
 
+def standing_network(cfg, env):
+    """What the cluster needs from platform-network. The runner waits for it, never creates it.
+
+    Only the subnet's ranges are filled in. They must match the settings here, which the
+    cluster and the overlap check use. platform-network decides everything else.
+    """
+    slug, ranges = TARGETS[environment(cfg)], env["ranges"]
+    names = list(NETWORK.items())
+    if public_domain(env):
+        names += [(kind, "edge") for kind in PUBLIC_NETWORK]
+    subnet = {
+        "ipCidrRange": ranges["nodes"],
+        "secondaryIpRange": [
+            {"rangeName": name, "ipCidrRange": ranges[name]} for name in ("pods", "services")
+        ],
+    }
+    return [
+        {
+            "apiVersion": ("compute" if kind.startswith("Compute") else "certificatemanager")
+            + ".cnrm.cloud.google.com/v1beta1",
+            "kind": kind,
+            "metadata": {"namespace": NS, "name": f"{slug}-{name}"},
+            "spec": subnet if kind == "ComputeSubnetwork" else {},
+        }
+        for kind, name in names
+    ]
+
+
 def batches(cfg, env, installer_email, management_project):
     validate_bootstrap(cfg, env, installer_email, management_project)
     host, *projects = project_ids(cfg)
@@ -588,36 +593,27 @@ def batches(cfg, env, installer_email, management_project):
         )
         + [api for project in billed[1:] for api in services(project, shared)],
     )
-    yield "shared-vpc-host", [host_object("ComputeSharedVPCHostProject", f"{slug}-host", None)]
-    network = {"name": f"{slug}-vpc"}
     node = f"gke-{slug}-nodes"
     yield (
-        "infrastructure",
+        "machine-account",
         [
-            host_object(
-                "ComputeNetwork",
-                network["name"],
-                {"autoCreateSubnetworks": False, "routingMode": "REGIONAL"},
-            ),
             host_object(
                 "IAMServiceAccount",
                 node,
                 {"resourceID": node, "displayName": environment(cfg).capitalize() + " GKE nodes"},
-            ),
-        ]
-        + (
-            []
-            if reserve
-            else [
-                host_object(
-                    "ComputeSharedVPCServiceProject",
-                    f"{slug}-{domain['name']}",
-                    {"projectRef": {"name": domain["projectId"]}, "deletionPolicy": "ABANDON"},
-                )
-                for domain in domains
-            ]
-        ),
+            )
+        ],
     )
+    # The runner waits here for platform-network. Its firewall rule needs the account above,
+    # and the attachments below need its shared network.
+    attachments = [
+        host_object(
+            "ComputeSharedVPCServiceProject",
+            f"{slug}-{domain['name']}",
+            {"projectRef": {"name": domain["projectId"]}, "deletionPolicy": "ABANDON"},
+        )
+        for domain in ([] if reserve else domains)
+    ]
     # Team grants stay here, because a group's address comes from private settings.
     access = []
     for domain in domains:
@@ -630,173 +626,7 @@ def batches(cfg, env, installer_email, management_project):
             grant(host, f"{key}-group-discovery", group, "container.clusterViewer"),
             grant(domain["projectId"], f"{key}-group-metrics", group, "monitoring.viewer"),
         ]
-    yield (
-        "network",
-        access
-        + [
-            host_object(
-                "ComputeSubnetwork",
-                f"{slug}-subnet",
-                {
-                    "networkRef": network,
-                    "region": region,
-                    "privateIpGoogleAccess": True,
-                    "ipCidrRange": ranges["nodes"],
-                    "secondaryIpRange": [
-                        {"rangeName": name, "ipCidrRange": ranges[name]}
-                        for name in ("pods", "services")
-                    ],
-                },
-            ),
-            host_object(
-                "ComputeRouter", f"{slug}-router", {"networkRef": network, "region": region}
-            ),
-            host_object(
-                "ComputeFirewall",
-                f"{slug}-health",
-                {
-                    "networkRef": network,
-                    "direction": "INGRESS",
-                    "sourceRanges": ["35.191.0.0/16", "130.211.0.0/22"],
-                    "targetServiceAccounts": [{"name": node}],
-                    "allow": [{"protocol": "tcp", "ports": ["8080"]}],
-                },
-            ),
-        ],
-    )
-    yield (
-        "egress",
-        [
-            host_object(
-                "ComputeRouterNAT",
-                f"{slug}-nat",
-                {
-                    "region": region,
-                    "routerRef": {"name": f"{slug}-router"},
-                    "natIpAllocateOption": "AUTO_ONLY",
-                    "sourceSubnetworkIpRangesToNat": "ALL_SUBNETWORKS_ALL_IP_RANGES",
-                    "logConfig": {"enable": True, "filter": "ERRORS_ONLY"},
-                },
-            )
-        ],
-    )
-    domain = public_domain(env)
-    if domain:
-        # One address, wildcard certificate and firewall serve every public route.
-        # The fleet chart's Gateway refers to them by this name.
-        edge = f"{slug}-edge"
-        owner = {"projectRef": {"name": host}}
-        wildcard = "*." + domain
-        yield (
-            "public-address",
-            [
-                host_object(
-                    "ComputeAddress",
-                    edge,
-                    {"location": "global", "addressType": "EXTERNAL", "ipVersion": "IPV4"},
-                ),
-                host_object(
-                    "ComputeSecurityPolicy",
-                    edge,
-                    {
-                        "type": "CLOUD_ARMOR",
-                        "rule": [
-                            {
-                                "action": "deny(403)",
-                                "priority": 1000,
-                                "description": "Block SQL injection.",
-                                "match": {
-                                    "expr": {
-                                        "expression": "evaluatePreconfiguredWaf('sqli-v33-stable')"
-                                    }
-                                },
-                                # Cloudflare's sign-in cookie is a long random token that
-                                # looks like SQL injection. Everything else is still checked.
-                                "preconfiguredWafConfig": {
-                                    "exclusion": [
-                                        {
-                                            "targetRuleSet": "sqli-v33-stable",
-                                            "requestCookie": [
-                                                {"operator": "EQUALS", "value": "CF_Authorization"}
-                                            ],
-                                        }
-                                    ]
-                                },
-                            },
-                            # These come after the attack check, because the first match wins.
-                            # A rule holds at most 10 ranges, so the list needs two.
-                            {
-                                "action": "allow",
-                                "priority": 2000,
-                                "description": "Allow Cloudflare, part 1.",
-                                "match": {
-                                    "versionedExpr": "SRC_IPS_V1",
-                                    "config": {"srcIpRanges": list(CLOUDFLARE_RANGES[:10])},
-                                },
-                            },
-                            {
-                                "action": "allow",
-                                "priority": 2001,
-                                "description": "Allow Cloudflare, part 2.",
-                                "match": {
-                                    "versionedExpr": "SRC_IPS_V1",
-                                    "config": {"srcIpRanges": list(CLOUDFLARE_RANGES[10:])},
-                                },
-                            },
-                            # Log only for now. Remove "preview" to start refusing.
-                            {
-                                "action": "deny(403)",
-                                "priority": 3000,
-                                "description": "Refuse everyone else.",
-                                "preview": True,
-                                "match": {
-                                    "versionedExpr": "SRC_IPS_V1",
-                                    "config": {"srcIpRanges": ["*"]},
-                                },
-                            },
-                            {
-                                "action": "allow",
-                                "priority": 2147483647,
-                                "description": "Default rule.",
-                                "match": {
-                                    "versionedExpr": "SRC_IPS_V1",
-                                    "config": {"srcIpRanges": ["*"]},
-                                },
-                            },
-                        ],
-                    },
-                ),
-                # A record per project lets another project hold a certificate for this domain.
-                resource(
-                    "CertificateManagerDNSAuthorization",
-                    edge,
-                    {**owner, "domain": domain, "type": "PER_PROJECT_RECORD"},
-                ),
-                resource(
-                    "CertificateManagerCertificate",
-                    edge,
-                    {
-                        **owner,
-                        "location": "global",
-                        "managed": {
-                            "domains": [wildcard],
-                            "dnsAuthorizationsRefs": [{"name": edge}],
-                        },
-                    },
-                ),
-                resource("CertificateManagerCertificateMap", edge, dict(owner)),
-                resource(
-                    "CertificateManagerCertificateMapEntry",
-                    edge,
-                    {
-                        **owner,
-                        "mapRef": {"name": edge},
-                        "certificatesRefs": [{"name": edge}],
-                        "hostname": wildcard,
-                    },
-                ),
-            ],
-        )
+    yield "domains", attachments + access
     node_config = {
         "machineType": "e2-standard-2",
         "serviceAccountRef": {"name": node},
@@ -808,7 +638,7 @@ def batches(cfg, env, installer_email, management_project):
         "nodeLocations": [zone],
         "initialNodeCount": 1,
         "nodeConfig": node_config,
-        "networkRef": network,
+        "networkRef": {"name": f"{slug}-vpc"},
         "subnetworkRef": {"name": f"{slug}-subnet"},
         "networkingMode": "VPC_NATIVE",
         "ipAllocationPolicy": {
