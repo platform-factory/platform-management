@@ -156,6 +156,7 @@ class WriterPreflight(unittest.TestCase):
                 self.standing = but(kind, answer)
                 with (
                     self.subTest(kind=kind),
+                    patch.object(runner.time, "sleep", side_effect=AssertionError("waited instead")),
                     self.assertRaisesRegex(ValueError, f"{kind}/.* Merge and sync it in {repository} first"),
                 ):
                     self.run_writer()
