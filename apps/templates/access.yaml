@@ -37,12 +37,19 @@ rules:
     "resourcemanager" (list "projects")
     "serviceusage" (list "services")
     "iam" (list "iamserviceaccounts" "iampolicymembers")
-    "compute" (list "computenetworks" "computesubnetworks" "computefirewalls" "computerouters" "computerouternats" "computesharedvpchostprojects" "computesharedvpcserviceprojects" "computeaddresses" "computesecuritypolicies")
-    "certificatemanager" (list "certificatemanagerdnsauthorizations" "certificatemanagercertificates" "certificatemanagercertificatemaps" "certificatemanagercertificatemapentries")
+    "compute" (list "computesharedvpcserviceprojects")
     "container" (list "containerclusters" "containernodepools") }}
   - apiGroups: ["{{ $group }}.cnrm.cloud.google.com"]
     resources: {{ $resources | toJson }}
     verbs: ["create", "get"]
+  {{- end }}
+  # platform-network makes these. The writer only waits for them.
+  {{- range $group, $resources := dict
+    "compute" (list "computesharedvpchostprojects" "computenetworks" "computesubnetworks" "computerouters" "computerouternats" "computefirewalls" "computeaddresses" "computesecuritypolicies")
+    "certificatemanager" (list "certificatemanagerdnsauthorizations" "certificatemanagercertificates" "certificatemanagercertificatemaps" "certificatemanagercertificatemapentries") }}
+  - apiGroups: ["{{ $group }}.cnrm.cloud.google.com"]
+    resources: {{ $resources | toJson }}
+    verbs: ["get"]
   {{- end }}
 {{- else }}
 rules: []

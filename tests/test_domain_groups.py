@@ -17,9 +17,32 @@ from test_handoff import INSTALLER, PROJECT, child, env, plan, resources, runner
 
 
 ENVIRONMENTS = (("development", "dev"), ("staging", "staging"))
+# Written out in full. platform-network lists objects of these kinds, and only it creates them.
+NETWORK = {
+    "ComputeSharedVPCHostProject",
+    "ComputeNetwork",
+    "ComputeSubnetwork",
+    "ComputeRouter",
+    "ComputeRouterNAT",
+    "ComputeFirewall",
+    "ComputeAddress",
+    "ComputeSecurityPolicy",
+    "CertificateManagerDNSAuthorization",
+    "CertificateManagerCertificate",
+    "CertificateManagerCertificateMap",
+    "CertificateManagerCertificateMapEntry",
+}
 TEAM = "team@example.org"
 GROUPS = {"orders-engineering": TEAM}
 RBAC = "rbac.authorization.k8s.io"
+
+
+def production():
+    """The example settings, with production approved too."""
+    cfg = dict(settings(), environment="production")
+    for domain in cfg["registry"]["domains"]:
+        domain["environments"] = ["development", "staging", "production"]
+    return cfg
 
 
 def object_key(row):
@@ -45,8 +68,8 @@ class WriterPreflight(unittest.TestCase):
         self.standing = successful
 
     def api(self, row, create=False):
-        if row["metadata"].get("namespace") == "platform-access":
-            self.assertFalse(create, "platform-access owns this grant")
+        if row["metadata"].get("namespace") == "platform-access" or row["kind"] in NETWORK:
+            self.assertFalse(create, "another repository owns this object")
             return self.standing(row)
         key = object_key(row)
         if create:
@@ -57,12 +80,12 @@ class WriterPreflight(unittest.TestCase):
             self.reads.append(key)
         return self.live.get(key)
 
-    def run_writer(self, api=None):
+    def run_writer(self, api=None, output=None):
         with (
             patch.dict(os.environ, INSTALLER_EMAIL=INSTALLER, MANAGEMENT_PROJECT=PROJECT),
             patch.object(runner, "settings", return_value=(self.cfg, env())),
             patch.object(runner, "call", api or self.api),
-            redirect_stdout(StringIO()),
+            redirect_stdout(output or StringIO()),
         ):
             runner.main()
 
@@ -121,35 +144,202 @@ class WriterPreflight(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
 
-    def test_missing_or_different_machine_grant_blocks_all_writes(self):
-        def other_role(row):
-            return successful(row | {"spec": row["spec"] | {"role": "roles/owner"}})
-
+    def test_missing_or_different_object_blocks_all_writes(self):
         def deleting(row):
             seen = successful(row)
             seen["metadata"]["deletionTimestamp"] = "2026-01-01T00:00:00Z"
             return seen
 
-        for self.standing in (lambda row: None, other_role, deleting):
-            with self.assertRaisesRegex(ValueError, "Merge and sync it in platform-access first"):
+        def but(kind, answer):
+            return lambda row: answer(row) if row["kind"] == kind else successful(row)
+
+        def changed(**fields):
+            return lambda row: successful(row | {"spec": row["spec"] | fields})
+
+        pods, services = plan.standing_network(self.cfg, env())[2]["spec"]["secondaryIpRange"]
+        for kind, repository in [(kind, "platform-network") for kind in plan.NETWORK] + [
+            ("IAMPolicyMember", "platform-access")
+        ]:
+            for answer in (lambda row: None, deleting):
+                self.standing = but(kind, answer)
+                with (
+                    self.subTest(kind=kind),
+                    patch.object(runner.time, "sleep", side_effect=AssertionError("waited instead")),
+                    self.assertRaisesRegex(ValueError, f"{kind}/.* Merge and sync it in {repository} first.* set bootstrap to false"),
+                ):
+                    self.run_writer()
+                self.assertEqual(self.writes, [])
+        for kind, fields in (
+            ("IAMPolicyMember", {"role": "roles/owner"}),
+            # An end date would take the grant away later.
+            ("IAMPolicyMember", {"condition": {"title": "until", "expression": "false"}}),
+            ("ComputeSubnetwork", {"ipCidrRange": "10.9.0.0/24"}),
+            ("ComputeSubnetwork", {"secondaryIpRange": [pods]}),
+            ("ComputeSubnetwork", {"secondaryIpRange": [pods, services | {"ipCidrRange": "10.9.0.0/22"}]}),
+        ):
+            self.standing = but(kind, changed(**fields))
+            with (
+                self.subTest(fields=fields),
+                self.assertRaisesRegex(ValueError, f"{kind}/.* does not match this environment's settings"),
+            ):
                 self.run_writer()
             self.assertEqual(self.writes, [])
 
-    def test_cluster_waits_for_the_machine_grants(self):
+    def test_a_network_for_another_project_or_domain_stops_the_writer(self):
+        mark = "cnrm.cloud.google.com/project-id"
+        rows = plan.standing_network(production(), env("prod"))
+        self.assertEqual(runner.standing(rows, successful), {})
+        for wrong in rows:
+            other = json.loads(json.dumps(wrong))
+            if wrong["kind"].startswith("Compute"):
+                self.assertEqual(wrong["metadata"]["annotations"], {mark: "example-prod-platform"})
+                other["metadata"]["annotations"][mark] = "someone-else"
+            else:
+                # The certificate kinds have no project mark, so asking for one would refuse them all.
+                self.assertEqual(wrong["metadata"]["annotations"], {})
+                self.assertEqual(wrong["spec"]["projectRef"], {"name": "example-prod-platform"})
+                other["spec"]["projectRef"] = {"name": "someone-else"}
+            others = [other]
+            if "domain" in wrong["spec"]:
+                others.append(wrong | {"spec": wrong["spec"] | {"domain": "other.example"}})
+            for answer in others:
+                with (
+                    self.subTest(kind=wrong["kind"]),
+                    self.assertRaisesRegex(ValueError, wrong["kind"] + "/.* does not match this environment"),
+                ):
+                    runner.standing(
+                        rows,
+                        lambda row, wrong=wrong, answer=answer: successful(answer if row is wrong else row),
+                    )
+
+    def test_the_wait_says_why(self):
+        def refused(row):
+            conditions = [{"type": "Ready", "status": "False", "reason": "UpdateFailed"}]
+            return successful(row) | {"status": {"observedGeneration": 1, "conditions": conditions}}
+
+        rows = plan.standing_network(self.cfg, env())[:1]
+        self.assertEqual(runner.standing(rows, refused), {"ComputeSharedVPCHostProject/dev-host": "UpdateFailed"})
+        self.assertEqual(runner.standing(rows, dict), {"ComputeSharedVPCHostProject/dev-host": "Waiting"})
+        # Only the Ready line counts, whatever else is listed, and it may have no reason yet.
+        for conditions, expected in (
+            ([{"type": "Other", "reason": "Wrong"}, {"type": "Ready", "reason": "Right"}], "Right"),
+            ([{"type": "Other", "reason": "Wrong"}], "Waiting"),
+            ([{"type": "Ready"}], "Waiting"),
+        ):
+            self.assertEqual(runner.reason({"status": {"conditions": conditions}}), expected)
+
+        self.standing = lambda row: refused(row) if row["kind"] == "ComputeRouterNAT" and not slept else successful(row)
+        slept, said = [], StringIO()
+        with patch.object(runner.time, "sleep", slept.append):
+            self.run_writer(output=said)
+        self.assertIn("{'ComputeRouterNAT/dev-nat': 'UpdateFailed'}", said.getvalue())
+
+    def test_fields_the_controller_adds_to_the_network_are_accepted(self):
+        def filled_in(row):
+            if row["kind"] not in NETWORK:
+                return successful(row)
+            added = {"resourceID": row["metadata"]["name"], "region": "us-central1"}
+            seen = json.loads(json.dumps(successful(row | {"spec": row["spec"] | added})))
+            seen["metadata"]["annotations"]["cnrm.cloud.google.com/observed-by"] = "the controller"
+            return seen
+
+        def no_spec(row):
+            # The Shared VPC host object has no spec at all.
+            return successful({k: v for k, v in row.items() if k != "spec" or v})
+
+        for self.standing in (filled_in, no_spec):
+            self.live.clear()
+            self.run_writer()
+            self.assertIn("ContainerCluster/dev-primary", self.live)
+
+    def assert_stopped_at_the_wait(self, written):
+        # The firewall rule needs the machines' account. The attachments need the shared network.
+        self.assertIn("IAMServiceAccount/gke-dev-nodes", written)
+        self.assertIn("Service/example-dev-platform-compute", written)
+        for kind in ("ComputeSharedVPCServiceProject", "ContainerCluster", "ContainerNodePool"):
+            self.assertFalse([key for key in written if key.startswith(kind + "/")])
+
+    def test_writer_waits_for_the_network_and_the_machine_grants(self):
+        for late in ("ComputeSharedVPCHostProject", "ComputeRouterNAT", "IAMPolicyMember"):
+            slept = []
+
+            def not_ready_before_the_wait(row, late=late, slept=slept):
+                return dict(row) if row["kind"] == late and not slept else successful(row)
+
+            self.live.clear()
+            self.writes.clear()
+            self.standing = not_ready_before_the_wait
+            with (
+                self.subTest(late=late),
+                patch.object(runner.time, "sleep", lambda _, slept=slept: slept.append(list(self.writes))),
+            ):
+                self.run_writer()
+                (written,) = slept
+                self.assert_stopped_at_the_wait(written)
+                self.assertIn("ComputeSharedVPCServiceProject/dev-orders", self.writes)
+                self.assertIn("ContainerCluster/dev-primary", self.writes)
+
+    def test_writer_waits_even_without_attachments_or_team_grants(self):
+        self.cfg = dict(settings(), reserveOrdersOnly=True)
         slept = []
-
-        def not_ready_before_the_wait(row):
-            return successful(row) if slept else dict(row)
-
-        self.standing = not_ready_before_the_wait
+        self.standing = lambda row: successful(row) if slept else dict(row)
         with patch.object(runner.time, "sleep", lambda _: slept.append(list(self.writes))):
             self.run_writer()
         (written,) = slept
-        self.assertIn("IAMServiceAccount/gke-dev-nodes", written)
-        self.assertNotIn("ContainerCluster/dev-primary", written)
-        self.assertIn("ContainerCluster/dev-primary", self.writes)
+        self.assert_stopped_at_the_wait(written)
 
-    def test_writer_never_requests_a_machine_grant(self):
+    def test_writer_looks_for_exactly_this_network(self):
+        # Written out in full. platform-network must hold the same names and ranges.
+        cases = {
+            "development": ("dev", "10.120.0.0/24", "10.121.0.0/19", "10.122.0.0/22"),
+            "staging": ("staging", "10.130.0.0/24", "10.131.0.0/19", "10.132.0.0/22"),
+            "production": ("prod", "10.140.0.0/24", "10.141.0.0/19", "10.142.0.0/22"),
+        }
+        compute = "compute.cnrm.cloud.google.com/v1beta1"
+        certificates = "certificatemanager.cnrm.cloud.google.com/v1beta1"
+        for environment, (slug, nodes, pods, services) in cases.items():
+            expected = {
+                (compute, "ComputeSharedVPCHostProject", slug + "-host"),
+                (compute, "ComputeNetwork", slug + "-vpc"),
+                (compute, "ComputeSubnetwork", slug + "-subnet"),
+                (compute, "ComputeRouter", slug + "-router"),
+                (compute, "ComputeRouterNAT", slug + "-nat"),
+                (compute, "ComputeFirewall", slug + "-health"),
+            }
+            if slug == "prod":
+                expected |= {
+                    (compute, "ComputeAddress", "prod-edge"),
+                    (compute, "ComputeSecurityPolicy", "prod-edge"),
+                    (certificates, "CertificateManagerDNSAuthorization", "prod-edge"),
+                    (certificates, "CertificateManagerCertificate", "prod-edge"),
+                    (certificates, "CertificateManagerCertificateMap", "prod-edge"),
+                    (certificates, "CertificateManagerCertificateMapEntry", "prod-edge"),
+                }
+            with self.subTest(environment=environment):
+                rows = plan.standing_network(dict(production(), environment=environment), env(slug))
+                found = [(r["apiVersion"], r["kind"], r["metadata"]["name"]) for r in rows]
+                self.assertCountEqual(found, expected)
+                self.assertEqual({r["metadata"]["namespace"] for r in rows}, {"environments"})
+                certificates_only = {
+                    r["kind"]: {"projectRef": {"name": "example-prod-platform"}} for r in rows if "Certificate" in r["kind"]
+                }
+                if slug == "prod":
+                    certificates_only["CertificateManagerDNSAuthorization"]["domain"] = env(slug)["publicDomain"]
+                self.assertEqual(
+                    {r["kind"]: r["spec"] for r in rows if r["spec"]},
+                    certificates_only
+                    | {
+                        "ComputeSubnetwork": {
+                            "ipCidrRange": nodes,
+                            "secondaryIpRange": [
+                                {"rangeName": "pods", "ipCidrRange": pods},
+                                {"rangeName": "services", "ipCidrRange": services},
+                            ],
+                        }
+                    },
+                )
+
+    def test_writer_never_requests_a_machine_grant_or_a_network(self):
         for environment, slug in plan.TARGETS.items():
             cfg = dict(settings(), environment=environment, groups=GROUPS)
             request = env(slug)
@@ -158,7 +348,9 @@ class WriterPreflight(unittest.TestCase):
                 snapshot["domains"][0]["environments"].append(environment)
                 request.update(registryDigest=plan.registry_digest(snapshot))
             node = f"gke-{slug}-nodes@"
-            grants = [r for r in resources(cfg, request) if r["kind"] == "IAMPolicyMember"]
+            rows = resources(cfg, request)
+            self.assertFalse({r["kind"] for r in rows} & NETWORK)
+            grants = [r for r in rows if r["kind"] == "IAMPolicyMember"]
             self.assertFalse([r for r in grants if node in r["spec"]["member"]])
 
     def test_writer_looks_for_exactly_these_machine_grants(self):
@@ -211,7 +403,7 @@ class WriterPreflight(unittest.TestCase):
                 found = plan.standing_grants(dict(cfg, environment=environment))
                 self.assertEqual(found, expected)
 
-    def test_machine_grants_that_never_turn_ready_stop_the_install(self):
+    def test_objects_that_never_turn_ready_stop_the_install(self):
         now = [0]
 
         def sleep(seconds):
@@ -222,11 +414,10 @@ class WriterPreflight(unittest.TestCase):
         with (
             patch.object(runner.time, "monotonic", lambda: now[0]),
             patch.object(runner.time, "sleep", sleep),
-            self.assertRaisesRegex(ValueError, "readiness timeout: dev-node-runtime,dev-node-pull"),
+            self.assertRaisesRegex(ValueError, "readiness timeout: .*ComputeNetwork/dev-vpc,.*IAMPolicyMember/dev-node-pull"),
         ):
             self.run_writer()
-        self.assertIn("IAMServiceAccount/gke-dev-nodes", self.writes)
-        self.assertNotIn("ContainerCluster/dev-primary", self.writes)
+        self.assert_stopped_at_the_wait(self.writes)
 
     def test_each_call_goes_to_the_namespace_of_its_object(self):
         api = "https://kubernetes.default.svc/apis/iam.cnrm.cloud.google.com/v1beta1/namespaces/"
@@ -248,12 +439,22 @@ class WriterPreflight(unittest.TestCase):
             runner.call(account)
             runner.call(account, create=True)
             runner.call(grant)
+            for row in plan.standing_network(production(), env("prod")):
+                if row["kind"] in ("ComputeSubnetwork", "ComputeSecurityPolicy", "CertificateManagerCertificateMapEntry"):
+                    runner.call(row)
+        network = "https://kubernetes.default.svc/apis/{}.cnrm.cloud.google.com/v1beta1/namespaces/environments/"
         self.assertEqual(
             sent,
             [
                 ("GET", api + "environments/iamserviceaccounts/gke-dev-nodes"),
                 ("POST", api + "environments/iamserviceaccounts"),
                 ("GET", api + "platform-access/iampolicymembers/dev-node-runtime"),
+                ("GET", network.format("compute") + "computesubnetworks/prod-subnet"),
+                ("GET", network.format("compute") + "computesecuritypolicies/prod-edge"),
+                (
+                    "GET",
+                    network.format("certificatemanager") + "certificatemanagercertificatemapentries/prod-edge",
+                ),
             ],
         )
 

@@ -125,7 +125,7 @@ class Handoff(unittest.TestCase):
                 else:
                     self.assertEqual(jobs, [])
 
-    def test_platform_access_is_fenced(self):
+    def test_other_repositories_are_fenced(self):
         helm = [os.environ.get("HELM", "helm"), "template", "management-root", str(ROOT / "apps"), "--set",
                 f"gitOwner=example-enterprise,managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}"]
         docs = list(yaml.safe_load_all(subprocess.check_output(helm)))
@@ -147,19 +147,80 @@ class Handoff(unittest.TestCase):
                 )
             },
         )
-        (project,) = [d["spec"] for d in docs if d["kind"] == "AppProject"]
-        repository = "https://github.com/example-enterprise/platform-access.git"
-        place = {"server": "https://kubernetes.default.svc", "namespace": "platform-access"}
-        self.assertEqual(project["sourceRepos"], [repository])
-        self.assertEqual(project["destinations"], [place])
-        self.assertEqual(project["clusterResourceWhitelist"], [])
-        self.assertEqual(
-            project["namespaceResourceWhitelist"],
-            [
-                {"group": "iam.cnrm.cloud.google.com", "kind": "IAMPolicyMember"},
-                {"group": "iam.cnrm.cloud.google.com", "kind": "IAMWorkloadIdentityPoolProvider"},
-            ],
-        )
+        compute = [
+            "ComputeSharedVPCHostProject",
+            "ComputeNetwork",
+            "ComputeSubnetwork",
+            "ComputeRouter",
+            "ComputeRouterNAT",
+            "ComputeFirewall",
+            "ComputeAddress",
+            "ComputeSecurityPolicy",
+        ]
+        certificates = [
+            "CertificateManagerDNSAuthorization",
+            "CertificateManagerCertificate",
+            "CertificateManagerCertificateMap",
+            "CertificateManagerCertificateMapEntry",
+        ]
+        fences = {
+            "platform-access": (
+                "platform-access",
+                {"iam": ["IAMPolicyMember", "IAMWorkloadIdentityPoolProvider"]},
+                ["access-dev", "access-staging", "access-prod", "access-images"],
+            ),
+            "platform-network": (
+                "environments",
+                {"compute": compute, "certificatemanager": certificates},
+                ["network-dev", "network-staging", "network-prod"],
+            ),
+        }
+        projects = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "AppProject"}
+        self.assertEqual(set(projects), set(fences))
+        apps = [d for d in docs if d["kind"] == "Application"]
+        self.assertEqual(len(apps), 7)
+        for name, (space, groups, names) in fences.items():
+            repository = f"https://github.com/example-enterprise/{name}.git"
+            place = {"server": "https://kubernetes.default.svc", "namespace": space}
+            with self.subTest(repository=name):
+                self.assertEqual(
+                    projects[name],
+                    {
+                        "sourceRepos": [repository],
+                        "destinations": [place],
+                        "clusterResourceWhitelist": [],
+                        "namespaceResourceWhitelist": [
+                            {"group": group + ".cnrm.cloud.google.com", "kind": kind}
+                            for group, kinds in groups.items()
+                            for kind in kinds
+                        ],
+                    },
+                )
+                # No automatic sync, no pruning and no finalizer that would delete the objects.
+                self.assertEqual(
+                    [a for a in apps if a["spec"]["project"] == name],
+                    [
+                        {
+                            "apiVersion": "argoproj.io/v1alpha1",
+                            "kind": "Application",
+                            "metadata": {
+                                "name": app,
+                                "namespace": "argocd",
+                                "annotations": {"argocd.argoproj.io/sync-wave": "6"},
+                            },
+                            "spec": {
+                                "project": name,
+                                "source": {
+                                    "repoURL": repository,
+                                    "path": app.partition("-")[2],
+                                    "targetRevision": "main",
+                                },
+                                "destination": place,
+                            },
+                        }
+                        for app in names
+                    ],
+                )
         # Argo CD must never remove these by itself, or nothing looks after the grants.
         (space,) = [d for d in docs if d["kind"] == "Namespace" and d["metadata"]["name"] == "platform-access"]
         (context,) = [
@@ -170,18 +231,6 @@ class Handoff(unittest.TestCase):
         for kept in (space, context):
             options = kept["metadata"]["annotations"]["argocd.argoproj.io/sync-options"].split(",")
             self.assertLessEqual({"Prune=false", "Delete=false"}, set(options), kept["kind"])
-        apps = [d for d in docs if d["kind"] == "Application"]
-        self.assertEqual(
-            [a["spec"] for a in apps],
-            [
-                {
-                    "project": "platform-access",
-                    "source": {"repoURL": repository, "path": path, "targetRevision": "main"},
-                    "destination": place,
-                }
-                for path in ("dev", "staging", "prod", "images")
-            ],
-        )
         # Argo CD waits for every wave but the last. These start empty, so they must be last.
         waves = {int(d["metadata"].get("annotations", {}).get("argocd.argoproj.io/sync-wave", 0)) for d in docs if d not in apps}
         for app in apps:
@@ -190,9 +239,9 @@ class Handoff(unittest.TestCase):
     def test_placement(self):
         cfg = settings()
         docs = resources(cfg)
-        self.assertEqual(len(docs), 31)
+        self.assertEqual(len(docs), 25)
         self.assertEqual(docs, resources(cfg))
-        self.assertEqual(set(plan.GROUPS) - set(plan.PUBLIC_GROUPS), {d["kind"] for d in docs})
+        self.assertEqual(set(plan.GROUPS), {d["kind"] for d in docs})
         self.assertEqual(len({(d["kind"], d["metadata"]["name"]) for d in docs}), len(docs))
         host, orders = plan.project_ids(cfg)
         for obj in docs:
@@ -223,7 +272,7 @@ class Handoff(unittest.TestCase):
         cfg = dict(settings(), reserveOrdersOnly=True)
         host, orders = plan.project_ids(cfg)
         docs = resources(cfg)
-        self.assertEqual(len(docs), 22)
+        self.assertEqual(len(docs), 16)
         host_doc, order_doc = docs[:2]
         self.assertEqual(host_doc["spec"]["billingAccountRef"]["external"], cfg["billingAccount"])
         self.assertEqual(order_doc["spec"]["resourceID"], orders)
@@ -239,7 +288,7 @@ class Handoff(unittest.TestCase):
     def test_optional_group(self):
         cfg = settings()
         cfg["groups"]["orders-engineering"] = "orders@example.org"
-        self.assertEqual(len(resources(cfg)), 33)
+        self.assertEqual(len(resources(cfg)), 27)
         self.assertEqual(
             plan.child_values(cfg)["approvedDomains"][0]["groupEmail"], "orders@example.org"
         )

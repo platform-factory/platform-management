@@ -1,0 +1,49 @@
+{{- /*
+Applies the platform-network repository: each environment's network and production's public address.
+It shares the "environments" namespace and its Google identity, because the clusters name their network there.
+*/ -}}
+# Only this repository, this namespace and these twelve kinds.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform-network
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  sourceRepos:
+    - {{ printf "https://github.com/%s/platform-network.git" (required "gitOwner required" .Values.gitOwner) | quote }}
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: environments
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    {{- range $kind := list "ComputeSharedVPCHostProject" "ComputeNetwork" "ComputeSubnetwork" "ComputeRouter" "ComputeRouterNAT" "ComputeFirewall" "ComputeAddress" "ComputeSecurityPolicy" }}
+    - group: compute.cnrm.cloud.google.com
+      kind: {{ $kind }}
+    {{- end }}
+    {{- range $kind := list "CertificateManagerDNSAuthorization" "CertificateManagerCertificate" "CertificateManagerCertificateMap" "CertificateManagerCertificateMapEntry" }}
+    - group: certificatemanager.cnrm.cloud.google.com
+      kind: {{ $kind }}
+    {{- end }}
+{{- range $folder := list "dev" "staging" "prod" }}
+---
+# Nothing is applied until an administrator syncs an exact commit.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: network-{{ $folder }}
+  namespace: argocd
+  annotations:
+    # Last, because Argo CD waits for every earlier wave to be healthy, and these start empty.
+    argocd.argoproj.io/sync-wave: "6"
+spec:
+  project: platform-network
+  source:
+    repoURL: {{ printf "https://github.com/%s/platform-network.git" $.Values.gitOwner | quote }}
+    path: {{ $folder }}
+    targetRevision: main
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: environments
+{{- end }}
