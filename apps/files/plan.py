@@ -493,10 +493,10 @@ def standing_grants(cfg):
 def standing_network(cfg, env):
     """What the cluster needs from platform-network. The runner waits for it, never creates it.
 
-    Only the subnet's ranges are filled in. They must match the settings here, which the
-    cluster and the overlap check use. platform-network decides everything else.
+    Only what must match the settings here is filled in: the project, the public domain and the
+    subnet's ranges. platform-network decides everything else.
     """
-    slug, ranges = TARGETS[environment(cfg)], env["ranges"]
+    slug, ranges, host = TARGETS[environment(cfg)], env["ranges"], project_ids(cfg)[0]
     names = list(NETWORK.items())
     if public_domain(env):
         names += [(kind, "edge") for kind in PUBLIC_NETWORK]
@@ -506,16 +506,26 @@ def standing_network(cfg, env):
             {"rangeName": name, "ipCidrRange": ranges[name]} for name in ("pods", "services")
         ],
     }
-    return [
-        {
-            "apiVersion": ("compute" if kind.startswith("Compute") else "certificatemanager")
-            + ".cnrm.cloud.google.com/v1beta1",
-            "kind": kind,
-            "metadata": {"namespace": NS, "name": f"{slug}-{name}"},
-            "spec": subnet if kind == "ComputeSubnetwork" else {},
-        }
-        for kind, name in names
-    ]
+    rows = []
+    for kind, name in names:
+        # The two groups name their project in different places.
+        compute = kind.startswith("Compute")
+        notes = {ANNOTATION + "project-id": host} if compute else {}
+        spec = {} if compute else {"projectRef": {"name": host}}
+        if kind == "ComputeSubnetwork":
+            spec = subnet
+        if kind == "CertificateManagerDNSAuthorization":
+            spec["domain"] = public_domain(env)
+        rows.append(
+            {
+                "apiVersion": ("compute" if compute else "certificatemanager")
+                + ".cnrm.cloud.google.com/v1beta1",
+                "kind": kind,
+                "metadata": {"namespace": NS, "name": f"{slug}-{name}", "annotations": notes},
+                "spec": spec,
+            }
+        )
+    return rows
 
 
 def batches(cfg, env, installer_email, management_project):

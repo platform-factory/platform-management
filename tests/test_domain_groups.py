@@ -37,6 +37,14 @@ GROUPS = {"orders-engineering": TEAM}
 RBAC = "rbac.authorization.k8s.io"
 
 
+def production():
+    """The example settings, with production approved too."""
+    cfg = dict(settings(), environment="production")
+    for domain in cfg["registry"]["domains"]:
+        domain["environments"] = ["development", "staging", "production"]
+    return cfg
+
+
 def object_key(row):
     return row["kind"] + "/" + row["metadata"]["name"]
 
@@ -72,12 +80,12 @@ class WriterPreflight(unittest.TestCase):
             self.reads.append(key)
         return self.live.get(key)
 
-    def run_writer(self, api=None):
+    def run_writer(self, api=None, output=None):
         with (
             patch.dict(os.environ, INSTALLER_EMAIL=INSTALLER, MANAGEMENT_PROJECT=PROJECT),
             patch.object(runner, "settings", return_value=(self.cfg, env())),
             patch.object(runner, "call", api or self.api),
-            redirect_stdout(StringIO()),
+            redirect_stdout(output or StringIO()),
         ):
             runner.main()
 
@@ -157,7 +165,7 @@ class WriterPreflight(unittest.TestCase):
                 with (
                     self.subTest(kind=kind),
                     patch.object(runner.time, "sleep", side_effect=AssertionError("waited instead")),
-                    self.assertRaisesRegex(ValueError, f"{kind}/.* Merge and sync it in {repository} first"),
+                    self.assertRaisesRegex(ValueError, f"{kind}/.* Merge and sync it in {repository} first.* set bootstrap to false"),
                 ):
                     self.run_writer()
                 self.assertEqual(self.writes, [])
@@ -177,12 +185,63 @@ class WriterPreflight(unittest.TestCase):
                 self.run_writer()
             self.assertEqual(self.writes, [])
 
+    def test_a_network_for_another_project_or_domain_stops_the_writer(self):
+        mark = "cnrm.cloud.google.com/project-id"
+        rows = plan.standing_network(production(), env("prod"))
+        self.assertEqual(runner.standing(rows, successful), {})
+        for wrong in rows:
+            other = json.loads(json.dumps(wrong))
+            if wrong["kind"].startswith("Compute"):
+                self.assertEqual(wrong["metadata"]["annotations"], {mark: "example-prod-platform"})
+                other["metadata"]["annotations"][mark] = "someone-else"
+            else:
+                # The certificate kinds have no project mark, so asking for one would refuse them all.
+                self.assertEqual(wrong["metadata"]["annotations"], {})
+                self.assertEqual(wrong["spec"]["projectRef"], {"name": "example-prod-platform"})
+                other["spec"]["projectRef"] = {"name": "someone-else"}
+            others = [other]
+            if "domain" in wrong["spec"]:
+                others.append(wrong | {"spec": wrong["spec"] | {"domain": "other.example"}})
+            for answer in others:
+                with (
+                    self.subTest(kind=wrong["kind"]),
+                    self.assertRaisesRegex(ValueError, wrong["kind"] + "/.* does not match this environment"),
+                ):
+                    runner.standing(
+                        rows,
+                        lambda row, wrong=wrong, answer=answer: successful(answer if row is wrong else row),
+                    )
+
+    def test_the_wait_says_why(self):
+        def refused(row):
+            conditions = [{"type": "Ready", "status": "False", "reason": "UpdateFailed"}]
+            return successful(row) | {"status": {"observedGeneration": 1, "conditions": conditions}}
+
+        rows = plan.standing_network(self.cfg, env())[:1]
+        self.assertEqual(runner.standing(rows, refused), {"ComputeSharedVPCHostProject/dev-host": "UpdateFailed"})
+        self.assertEqual(runner.standing(rows, dict), {"ComputeSharedVPCHostProject/dev-host": "Waiting"})
+        # Only the Ready line counts, whatever else is listed, and it may have no reason yet.
+        for conditions, expected in (
+            ([{"type": "Other", "reason": "Wrong"}, {"type": "Ready", "reason": "Right"}], "Right"),
+            ([{"type": "Other", "reason": "Wrong"}], "Waiting"),
+            ([{"type": "Ready"}], "Waiting"),
+        ):
+            self.assertEqual(runner.reason({"status": {"conditions": conditions}}), expected)
+
+        self.standing = lambda row: refused(row) if row["kind"] == "ComputeRouterNAT" and not slept else successful(row)
+        slept, said = [], StringIO()
+        with patch.object(runner.time, "sleep", slept.append):
+            self.run_writer(output=said)
+        self.assertIn("{'ComputeRouterNAT/dev-nat': 'UpdateFailed'}", said.getvalue())
+
     def test_fields_the_controller_adds_to_the_network_are_accepted(self):
         def filled_in(row):
             if row["kind"] not in NETWORK:
                 return successful(row)
             added = {"resourceID": row["metadata"]["name"], "region": "us-central1"}
-            return successful(row | {"spec": row["spec"] | added})
+            seen = json.loads(json.dumps(successful(row | {"spec": row["spec"] | added})))
+            seen["metadata"]["annotations"]["cnrm.cloud.google.com/observed-by"] = "the controller"
+            return seen
 
         def no_spec(row):
             # The Shared VPC host object has no spec at all.
@@ -257,13 +316,19 @@ class WriterPreflight(unittest.TestCase):
                     (certificates, "CertificateManagerCertificateMapEntry", "prod-edge"),
                 }
             with self.subTest(environment=environment):
-                rows = plan.standing_network(dict(settings(), environment=environment), env(slug))
+                rows = plan.standing_network(dict(production(), environment=environment), env(slug))
                 found = [(r["apiVersion"], r["kind"], r["metadata"]["name"]) for r in rows]
                 self.assertCountEqual(found, expected)
                 self.assertEqual({r["metadata"]["namespace"] for r in rows}, {"environments"})
+                certificates_only = {
+                    r["kind"]: {"projectRef": {"name": "example-prod-platform"}} for r in rows if "Certificate" in r["kind"]
+                }
+                if slug == "prod":
+                    certificates_only["CertificateManagerDNSAuthorization"]["domain"] = env(slug)["publicDomain"]
                 self.assertEqual(
                     {r["kind"]: r["spec"] for r in rows if r["spec"]},
-                    {
+                    certificates_only
+                    | {
                         "ComputeSubnetwork": {
                             "ipCidrRange": nodes,
                             "secondaryIpRange": [
@@ -374,7 +439,7 @@ class WriterPreflight(unittest.TestCase):
             runner.call(account)
             runner.call(account, create=True)
             runner.call(grant)
-            for row in plan.standing_network(dict(self.cfg, environment="production"), env("prod")):
+            for row in plan.standing_network(production(), env("prod")):
                 if row["kind"] in ("ComputeSubnetwork", "ComputeSecurityPolicy", "CertificateManagerCertificateMapEntry"):
                     runner.call(row)
         network = "https://kubernetes.default.svc/apis/{}.cnrm.cloud.google.com/v1beta1/namespaces/environments/"

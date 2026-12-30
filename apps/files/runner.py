@@ -80,6 +80,12 @@ def ready(obj):
     )
 
 
+def reason(obj):
+    """Say why an object is not Ready."""
+    conditions = obj.get("status", {}).get("conditions", [])
+    return next((c.get("reason", "Waiting") for c in conditions if c.get("type") == "Ready"), "Waiting")
+
+
 def inspect_request(row, api):
     # Hash the original request, before adding its marker, on both passes.
     row = json.loads(json.dumps(row))
@@ -130,22 +136,15 @@ def reconcile(rows, deadline, api=call):
             if ready(seen):
                 del waiting[key]
             else:
-                reasons[key] = next(
-                    (
-                        c.get("reason", "Waiting")
-                        for c in seen.get("status", {}).get("conditions", [])
-                        if c.get("type") == "Ready"
-                    ),
-                    "Waiting",
-                )
+                reasons[key] = reason(seen)
         if waiting:
             print("Waiting", reasons)
             time.sleep(15)
 
 
 def standing(rows, api):
-    """Return the objects from other repositories that are not Ready. Stop if one is missing or wrong."""
-    waiting = []
+    """Return the objects from other repositories that are not Ready, and why. Stop if one is missing or wrong."""
+    waiting = {}
     for row in rows:
         key = row["kind"] + "/" + row["metadata"]["name"]
         grant = row["metadata"]["namespace"] == ACCESS_NS
@@ -153,19 +152,20 @@ def standing(rows, api):
         seen = api(row)
         check(
             seen is not None and not seen["metadata"].get("deletionTimestamp"),
-            f"{key} is missing or deleting. Merge and sync it in {repository} first.",
+            f"{key} is missing or deleting. Merge and sync it in {repository} first. If Argo CD has no "
+            "application for it yet, set bootstrap to false and sync management-root once.",
         )
-        spec = seen.get("spec", {})
+        spec, notes = seen.get("spec", {}), seen["metadata"].get("annotations", {})
         if not grant:
             # Config Connector adds fields to the network, so look only at those that must match.
             # A grant must match in full, because an extra field could limit it.
             spec = {field: spec.get(field) for field in row["spec"]}
         check(
-            spec == row["spec"],
+            spec == row["spec"] and row["metadata"].get("annotations", {}).items() <= notes.items(),
             f"{key} in {repository} does not match this environment's settings.",
         )
         if not ready(seen):
-            waiting.append(key)
+            waiting[key] = reason(seen)
     return waiting
 
 
