@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import yaml
 
-from test_handoff import INSTALLER, PROJECT, child, env, resources, runner, settings, successful
+from test_handoff import INSTALLER, PROJECT, child, env, plan, resources, runner, settings, successful
 
 
 ENVIRONMENTS = (("development", "dev"), ("staging", "staging"))
@@ -41,8 +41,12 @@ class WriterPreflight(unittest.TestCase):
         self.live = {}
         self.reads = []
         self.writes = []
+        self.standing = successful
 
     def api(self, row, create=False):
+        if row["metadata"].get("namespace") == "platform-access":
+            self.assertFalse(create, "platform-access owns this grant")
+            return self.standing(row)
         key = object_key(row)
         if create:
             self.writes.append(key)
@@ -114,6 +118,51 @@ class WriterPreflight(unittest.TestCase):
             self.run_writer(race)
         self.assertEqual(self.reads.count(key), 2)
         self.assertEqual(self.writes, [])
+
+
+    def test_missing_or_different_machine_grant_blocks_all_writes(self):
+        def other_role(row):
+            return successful(row | {"spec": row["spec"] | {"role": "roles/owner"}})
+
+        def deleting(row):
+            seen = successful(row)
+            seen["metadata"]["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+            return seen
+
+        for self.standing in (lambda row: None, other_role, deleting):
+            with self.assertRaisesRegex(ValueError, "Merge and sync it in platform-access first"):
+                self.run_writer()
+            self.assertEqual(self.writes, [])
+
+    def test_cluster_waits_for_the_machine_grants(self):
+        slept = []
+
+        def not_ready_before_the_wait(row):
+            return successful(row) if slept else dict(row)
+
+        self.standing = not_ready_before_the_wait
+        with patch.object(runner.time, "sleep", lambda _: slept.append(list(self.writes))):
+            self.run_writer()
+        (written,) = slept
+        self.assertIn("IAMServiceAccount/gke-dev-nodes", written)
+        self.assertNotIn("ContainerCluster/dev-primary", written)
+        self.assertIn("ContainerCluster/dev-primary", self.writes)
+
+    def test_writer_never_requests_a_machine_grant(self):
+        for environment, slug in plan.TARGETS.items():
+            cfg = dict(settings(), environment=environment, groups=GROUPS)
+            request = env(slug)
+            if environment == "production":
+                snapshot = cfg["registry"]
+                snapshot["domains"][0]["environments"].append(environment)
+                request.update(registryDigest=plan.registry_digest(snapshot))
+            node = f"gke-{slug}-nodes@"
+            grants = [r for r in resources(cfg, request) if r["kind"] == "IAMPolicyMember"]
+            self.assertFalse([r for r in grants if node in r["spec"]["member"]])
+            self.assertEqual(
+                [(r["metadata"]["name"], node in r["spec"]["member"]) for r in plan.standing_grants(cfg)],
+                [(f"{slug}-node-runtime", True), (f"{slug}-node-pull", True)],
+            )
 
 
 class DomainGroups(unittest.TestCase):

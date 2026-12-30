@@ -2,6 +2,8 @@
 
 Terraform bootstraps the management cluster and its Argo CD root. Management runs Config Connector and two temporary jobs for each requested environment. The first job declares cloud infrastructure. The second installs a local Argo CD in the workload cluster. Each workload cluster then runs the services listed in [platform-apps](https://github.com/platform-factory/platform-apps), under the rules in [platform-config](https://github.com/platform-factory/platform-config/tree/main/fleet).
 
+Management also applies [platform-access](https://github.com/platform-factory/platform-access), which holds who may do what in Google Cloud. It uses a separate Google identity, `pf-platform-access`, in its own namespace. That limits mistakes. It does not contain a takeover, because whoever controls this cluster controls both identities. [platform-bootstrap](https://github.com/platform-factory/platform-bootstrap/tree/main/management) creates that identity, so run its `admin` step before the first sync here. Two kinds of grant stay in this repository because they come from private settings: the expiring installer grant and team grants.
+
 **Local adoption candidate.** Plan a Shared VPC host, a GKE cluster and one attached resource project for each approved domain. The example settings describe the historical Orders fixture. The [multi-domain trial](../platform-factory/docs/releases/adoption-candidate/README.md) uses different organizations, teams and workloads. Rehearsal identities and plans confer no authority to deploy.
 
 | Declaration | Cluster | Project suffixes | Mode |
@@ -44,13 +46,13 @@ scripts/install-settings.sh "$MANAGEMENT_CONTEXT" /private/path/production.json 
 
 ### Activation
 
-Before merging a new request, follow the [handoff checks](#rehearse-an-isolated-handoff). Confirm billing capacity. If installations share this branch, include the intended project hash in `managementTarget`. Omitting it targets every installation on that branch. For a preselected image that needs a reader grant, start the registry watcher before merging. The supplied watcher expects the DNS endpoint of `pf-management` in `us-central1-a`.
+Before merging a new request, follow the [handoff checks](#rehearse-an-isolated-handoff). Confirm billing capacity. If installations share this branch, include the intended project hash in `managementTarget`. Omitting it targets every installation on that branch. Merge and sync the new cluster's grants in [platform-access](https://github.com/platform-factory/platform-access) first. They show an error until the project exists, then turn Ready by themselves.
 
 Review a change setting **both** `enabled` and `bootstrap` to `true` in the intended environment's declaration. Leave the other declarations unchanged. For staging and production, confirm the child chart has [values-staging.yaml](https://github.com/platform-factory/platform-config/blob/main/fleet/dev/values-staging.yaml) or [values-production.yaml](https://github.com/platform-factory/platform-config/blob/main/fleet/dev/values-production.yaml) and that platform-apps lists only services that should run there. They use these files even though the shared chart path is `fleet/dev`. Development uses the chart defaults.
 
 The Python jobs use pinned image digests and download checksum-verified Helm, kubectl and Argo CD chart archives. Permit HTTPS access to Google APIs, Docker Hub, dl.k8s.io, get.helm.sh and GitHub including release assets. Workload nodes can reach upstream images through NAT.
 
-1. The writer creates Config Connector objects in dependency order and waits for each generation to report Ready. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
+1. The writer first checks that platform-access holds the two grants the cluster's machines need, and stops if one is missing or different. It then creates Config Connector objects in dependency order and waits for each generation to report Ready. It waits for those two grants before it creates the cluster. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
 2. The installer compares the observed cluster endpoint with the GKE API. It uses a short-lived metadata token and a temporary kubeconfig. It refuses a foreign installation and verifies the installed source and paused sync setting. Complete an independently authorized manual sync and check the actual deployed revision and health. All environments use the same management service accounts. The conditional installer grant applies to the selected platform project. Schedule separate windows to avoid overlapping access.
 3. Check `environment-writer-staging` and `child-installer-staging` in the management `environments` namespace. For development or production, use the `-dev` or `-prod` suffix. Confirm the VPC attachment, cluster identity, child `argocd/workload-root`, each domain project and namespace independently. Inspect only redacted status details. There is no automatic rollback of cloud objects.
 4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. Future workload syncs remain manual on the child cluster. With both installers retired, verify that the `child-installer` and `environment-writer` Roles have empty rules.
@@ -139,11 +141,3 @@ printf %s "$MANAGEMENT_PROJECT" | shasum -a 256
 ```
 
 When multiple installations follow this branch, include the 64-character hash in the declaration as `managementTarget` alongside `bootstrap: true`. The hash selects a project, carries no authorization, and is checked again by both Jobs. Other installations render no jobs or bootstrap rules for that request. Legacy requests without this key target every installation. Merge the targeting support before a scoped request. Retire the request by restoring `bootstrap: false` before the next installation.
-
-Start this bounded watcher on a trusted operator runner before merging a preapproved request. Supply the independently approved project that stores the selected image. The runner needs read access to management, the child node identity and the registry policy. Only the apply mode needs permission to bind the reader on the regional workloads repository. Never pass these credentials to the child or a pull request.
-
-```sh
-python3 scripts/registry_reader.py "$PRIVATE_SETTINGS" "$MANAGEMENT_CONTEXT" "$REGISTRY_PROJECT" --wait-seconds 3300 --apply
-```
-
-The watcher verifies the DNS endpoint, controller label, generation, target project, exact node service account and live IAM record. It only adds the derived reader to `us-central1/workloads` when missing. A check without `--apply` prints `missing` or `unchanged`. Record the result. Remove a new binding on retirement after checking that no other consumer needs it. A watcher failure leaves the handoff incomplete. A successful grant does not verify a release, an image signature or an actual pull.

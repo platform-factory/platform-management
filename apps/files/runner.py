@@ -9,7 +9,7 @@ from pathlib import Path
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from plan import HERE, NS, TARGETS, batches, check, environment, load, plural
+from plan import HERE, TARGETS, batches, check, environment, load, plural, standing_grants
 
 SA = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 FINGERPRINT = "platform.thecloudgeek.io/request-sha256"
@@ -31,7 +31,8 @@ def settings():
 
 def call(obj, create=False):
     kind = plural(obj["kind"])
-    url = f"https://kubernetes.default.svc/apis/{obj['apiVersion']}/namespaces/{NS}/{kind}"
+    space = obj["metadata"]["namespace"]
+    url = f"https://kubernetes.default.svc/apis/{obj['apiVersion']}/namespaces/{space}/{kind}"
     payload = json.dumps(obj).encode() if create else None
     if not create:
         url += "/" + obj["metadata"]["name"]
@@ -131,12 +132,36 @@ def reconcile(rows, deadline, api=call):
             time.sleep(15)
 
 
+def standing(rows, api):
+    """Return the platform-access grants that are not Ready. Stop if one is missing or different."""
+    waiting = []
+    for row in rows:
+        name, seen = row["metadata"]["name"], api(row)
+        check(
+            seen is not None
+            and not seen["metadata"].get("deletionTimestamp")
+            and seen["spec"] == row["spec"],
+            f"{name} is missing or different. Merge and sync it in platform-access first.",
+        )
+        if not ready(seen):
+            waiting.append(name)
+    return waiting
+
+
 def main():
     cfg, env = settings()
+    access = standing_grants(cfg)
     steps = list(batches(cfg, env, os.environ["INSTALLER_EMAIL"], os.environ["MANAGEMENT_PROJECT"]))
     deadline = time.monotonic() + 3300
+    # They cannot be Ready before their project exists, so at first only look for them.
+    standing(access, call)
     preflight(steps, call)
     for name, rows in steps:
+        # The machines need them before they start.
+        while name == "cluster" and (waiting := standing(access, call)):
+            check(time.monotonic() < deadline, "readiness timeout: " + ",".join(waiting))
+            print("Waiting for platform-access", waiting)
+            time.sleep(15)
         print(f"{name}: {len(rows)} resources")
         reconcile(rows, deadline, api=call)
     print("Environment and installer grant ready.")

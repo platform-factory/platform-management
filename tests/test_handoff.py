@@ -81,6 +81,16 @@ class Handoff(unittest.TestCase):
                 self.assertFalse(any(d["kind"] == "Secret" for d in docs))
                 contexts = [d["spec"] for d in docs if d["kind"] == "ConfigConnector"]
                 self.assertEqual(contexts, [{"mode": "namespaced", "stateIntoSpec": "Absent"}])
+                # Grants made in this namespace use another identity. They may come only from the
+                # platform-access repository, where every one is checked against a short list.
+                inside = [d for d in docs if d["metadata"].get("namespace") == "platform-access"]
+                self.assertCountEqual(
+                    [d["kind"] for d in inside],
+                    ["ConfigConnectorContext"] + (["Role", "RoleBinding"] if enable else []),
+                )
+                for role in (d for d in inside if d["kind"] == "Role"):
+                    reads = {"apiGroups": ["iam.cnrm.cloud.google.com"], "resources": ["iampolicymembers"]}
+                    self.assertEqual(role["rules"], [dict(reads, verbs=["get"])])
                 jobs = [j for j in docs if j["kind"] == "Job"]
                 if enable:
                     self.assertEqual(
@@ -105,10 +115,53 @@ class Handoff(unittest.TestCase):
                 else:
                     self.assertEqual(jobs, [])
 
+    def test_platform_access_is_fenced(self):
+        helm = [os.environ.get("HELM", "helm"), "template", "management-root", str(ROOT / "apps"), "--set",
+                f"gitOwner=example-enterprise,managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}"]
+        docs = list(yaml.safe_load_all(subprocess.check_output(helm)))
+        contexts = {
+            d["metadata"]["namespace"]: d["spec"]["googleServiceAccount"].split("@")
+            for d in docs
+            if d["kind"] == "ConfigConnectorContext"
+        }
+        self.assertEqual(
+            contexts,
+            {
+                "environments": ["pf-management-kcc", PROJECT + ".iam.gserviceaccount.com"],
+                "platform-access": ["pf-platform-access", PROJECT + ".iam.gserviceaccount.com"],
+            },
+        )
+        (project,) = [d["spec"] for d in docs if d["kind"] == "AppProject"]
+        repository = "https://github.com/example-enterprise/platform-access.git"
+        place = {"server": "https://kubernetes.default.svc", "namespace": "platform-access"}
+        self.assertEqual(project["sourceRepos"], [repository])
+        self.assertEqual(project["destinations"], [place])
+        self.assertEqual(project["clusterResourceWhitelist"], [])
+        self.assertEqual(
+            [k["kind"] for k in project["namespaceResourceWhitelist"]],
+            ["IAMPolicyMember", "IAMWorkloadIdentityPoolProvider"],
+        )
+        apps = [d for d in docs if d["kind"] == "Application"]
+        self.assertEqual(
+            [a["spec"] for a in apps],
+            [
+                {
+                    "project": "platform-access",
+                    "source": {"repoURL": repository, "path": path, "targetRevision": "main"},
+                    "destination": place,
+                }
+                for path in ("dev", "staging", "prod", "images")
+            ],
+        )
+        # Argo CD waits for every wave but the last. These start empty, so they must be last.
+        waves = {int(d["metadata"].get("annotations", {}).get("argocd.argoproj.io/sync-wave", 0)) for d in docs if d not in apps}
+        for app in apps:
+            self.assertGreater(int(app["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"]), max(waves | {5}))
+
     def test_placement(self):
         cfg = settings()
         docs = resources(cfg)
-        self.assertEqual(len(docs), 33)
+        self.assertEqual(len(docs), 31)
         self.assertEqual(docs, resources(cfg))
         self.assertEqual(set(plan.GROUPS) - set(plan.PUBLIC_GROUPS), {d["kind"] for d in docs})
         self.assertEqual(len({(d["kind"], d["metadata"]["name"]) for d in docs}), len(docs))
@@ -141,7 +194,7 @@ class Handoff(unittest.TestCase):
         cfg = dict(settings(), reserveOrdersOnly=True)
         host, orders = plan.project_ids(cfg)
         docs = resources(cfg)
-        self.assertEqual(len(docs), 24)
+        self.assertEqual(len(docs), 22)
         host_doc, order_doc = docs[:2]
         self.assertEqual(host_doc["spec"]["billingAccountRef"]["external"], cfg["billingAccount"])
         self.assertEqual(order_doc["spec"]["resourceID"], orders)
@@ -157,7 +210,7 @@ class Handoff(unittest.TestCase):
     def test_optional_group(self):
         cfg = settings()
         cfg["groups"]["orders-engineering"] = "orders@example.org"
-        self.assertEqual(len(resources(cfg)), 35)
+        self.assertEqual(len(resources(cfg)), 33)
         self.assertEqual(
             plan.child_values(cfg)["approvedDomains"][0]["groupEmail"], "orders@example.org"
         )
