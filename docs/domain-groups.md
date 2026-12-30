@@ -117,19 +117,23 @@ The tests use synthetic addresses and exercise rendering only.
 
 ## Bring a registered domain into the handoff
 
-Keep the previous installer and writer retired. In a protected reader, pin a reviewed
-registry commit. Use `registry.ownership.resolve` from platform-domains with current
-host observations and the worker's read-only ledger. Registering a repository does
-not provision its environment. For each already provisioned child, take an export of
-the reviewed management fields and compare each owner before changing bindings.
-For a new child, pass the protected snapshot in settings as described in
+Keep the previous installer and writer retired. Take the domain's record from one
+reviewed commit of [platform-domains](https://github.com/platform-factory/platform-domains).
+Adding a record there does not provision an environment. For each already provisioned
+child, export the reviewed management fields and compare each owner first.
+For a new child, pass the domain records in settings as described in
 [installation inputs](../README.md#installation-inputs). The installer calls
-`child.root(cfg, cluster_id)` only after validating the request against the snapshot.
+`child.root(cfg, cluster_id)` only after validating the request against them.
+
+**Handing over a domain is what lets its services run.** The cluster then reads that
+domain's folder in [platform-apps](https://github.com/platform-factory/platform-apps)
+and deploys the services listed there for its environment. Read those files first.
+Until the handoff they do nothing, and nothing reports that.
 
 Review the values diff against the specific child and chart revision. Strict mode
-requires every domain to include bindings, even if empty. It checks the selected
-name, profile, ID and source. Derive ownerGroup from the registry. Keep reviewTeam
-in the independent review integration and groupEmail in the approved per-environment
+requires every domain to include bindings, even if empty. They do not choose which
+services run. Only secrets and telemetry in platform-config still use them, but a
+wrong row still stops the render. Derive ownerGroup from the domain's record. Keep groupEmail in the approved per-environment
 settings. Do not transfer old cloud groups to a new owner. Review revocation and
 replacement separately. A principal in one mapping can be absent from the others.
 Enterprise identity administration owns MFA coverage and account recovery evidence.
@@ -137,10 +141,4 @@ Enterprise identity administration owns MFA coverage and account recovery eviden
 First install compatible chart validation, then compare the rendered roots separately.
 Change a root only through a new independently reviewed handoff, without setting
 bootstrap to true. Retain the prior root export. Revert the handoff and chart pin
-together on a discrepancy after checking current revocations. The preview has no
-Hello World worker registration, so keep it on its existing handoff and report the
-gap until a real migration is reviewed. An empty bindings list allows no releases.
-
-For a local example with sibling clones and Helm on PATH, run
-`python3 -B scripts/ownership-trial.py`. It uses disposable Git and SQLite and
-prints a migration diff, checked refusals and the synthetic role count.
+together on a discrepancy after checking current revocations.
