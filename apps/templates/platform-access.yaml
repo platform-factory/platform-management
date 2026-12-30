@@ -1,0 +1,94 @@
+{{- /*
+Applies the platform-access repository: what the machines may do and who may upload images.
+Its own namespace gives it its own Google identity, apart from the one that builds environments.
+*/ -}}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-access
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+---
+apiVersion: core.cnrm.cloud.google.com/v1beta1
+kind: ConfigConnectorContext
+metadata:
+  name: configconnectorcontext.core.cnrm.cloud.google.com
+  namespace: platform-access
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+    argocd.argoproj.io/sync-options: SkipDryRunOnMissingResource=true,Prune=false,Delete=false
+spec:
+  googleServiceAccount: {{ printf "pf-platform-access@%s.iam.gserviceaccount.com" .Values.managementProject | quote }}
+  stateIntoSpec: Absent
+---
+# Only this repository, this namespace and these two kinds.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform-access
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  sourceRepos:
+    - {{ printf "https://github.com/%s/platform-access.git" (required "gitOwner required" .Values.gitOwner) | quote }}
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: platform-access
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: iam.cnrm.cloud.google.com
+      kind: IAMPolicyMember
+    - group: iam.cnrm.cloud.google.com
+      kind: IAMWorkloadIdentityPoolProvider
+{{- range $folder := list "dev" "staging" "prod" "images" }}
+---
+# Nothing is applied until an administrator syncs an exact commit.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: access-{{ $folder }}
+  namespace: argocd
+  annotations:
+    # Last, because Argo CD waits for every earlier wave to be healthy, and these start empty.
+    argocd.argoproj.io/sync-wave: "6"
+spec:
+  project: platform-access
+  source:
+    repoURL: {{ printf "https://github.com/%s/platform-access.git" $.Values.gitOwner | quote }}
+    path: {{ $folder }}
+    targetRevision: main
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: platform-access
+{{- end }}
+---
+# Lets the environment writer see the grants it waits for. It cannot change them.
+# Always drawn, because nothing is pruned: empty rules are what ends the access after an install.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: environment-writer
+  namespace: platform-access
+{{- if include "management.bootstraps" . | mustFromJson }}
+rules:
+  - apiGroups: ["iam.cnrm.cloud.google.com"]
+    resources: ["iampolicymembers"]
+    verbs: ["get"]
+{{- else }}
+rules: []
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: environment-writer
+  namespace: platform-access
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: environment-writer
+subjects:
+  - kind: ServiceAccount
+    name: environment-writer
+    namespace: environments

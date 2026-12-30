@@ -36,7 +36,8 @@ class Target(unittest.TestCase):
                 self.assertEqual(len([d for d in docs if d["kind"] == "Job"]), 2 if target == project else 0)
                 if target != project:
                     self.assertEqual([d["rules"] for d in docs if d["kind"] == "Role"
-                                      and d["metadata"].get("namespace") == "environments"], [[], []])
+                                      and d["metadata"].get("namespace") in ("environments", "platform-access")],
+                                     [[], [], []])
             for bad in ("", None, False, "x" * 64):
                 (chart / "files/dev.json").write_text(json.dumps(dict(req, managementTarget=bad)))
                 self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)

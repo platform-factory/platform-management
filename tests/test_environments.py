@@ -27,15 +27,16 @@ def stage():
 class Environments(unittest.TestCase):
     def test_existing_development_requests(self):
         # Pre-staging ordered requests, including each input to the writer's request hash.
+        # Without the two machine grants, which moved to platform-access in December 2026.
         cases = [
-            ({}, "09533b9e4f7f23dbbd2be5f3ea13b89802140230152d5880908165812f9bff62"),
+            ({}, "1087f3545ec2c8a4c9d9b28e360bca8b61076b57a7853293bd4b61ed73f91852"),
             (
                 {"reserveOrdersOnly": True},
-                "8905d90dcd40d6fadcaf43b975c04bc19d76a85694156f7f7cc3cceaf54a6c54",
+                "0dcb0a295dbc7a039ed0e1a1632707f6a47f0957d9fe57d9bdd30f9a87527611",
             ),
             (
                 {"groups": {"orders-engineering": "orders@example.org"}},
-                "8eabbd3cc45702cc7268873e9df306f9d0c53a7ac99fe9146645fb463c593f49",
+                "c5b7f2a3f8113fdb50a25070b6487f29da55445726b06182476a8a9060fc4bcb",
             ),
         ]
         cfg = dict(settings(), installerExpiresAt="2030-01-01T04:00:00Z")
@@ -59,7 +60,7 @@ class Environments(unittest.TestCase):
         cfg = stage()
         dev = resources(dict(cfg, environment="development"))
         docs = resources(cfg, env("staging"))
-        self.assertEqual(len(docs), 33)
+        self.assertEqual(len(docs), 31)
 
         def ids(rows):
             return {(obj["kind"], obj["metadata"]["name"]) for obj in rows}
@@ -104,7 +105,7 @@ class Environments(unittest.TestCase):
         )
         cfg["groups"] = {"orders-engineering": "orders@example.org"}
         with_group = resources(cfg, env("staging"))
-        self.assertEqual(len(with_group), 35)
+        self.assertEqual(len(with_group), 33)
         self.assertEqual(
             plan.child_values(cfg)["approvedDomains"][0]["groupEmail"], "orders@example.org"
         )

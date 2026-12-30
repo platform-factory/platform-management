@@ -7,12 +7,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import yaml
 
-from test_handoff import INSTALLER, PROJECT, child, env, resources, runner, settings, successful
+from test_handoff import INSTALLER, PROJECT, child, env, plan, resources, runner, settings, successful
 
 
 ENVIRONMENTS = (("development", "dev"), ("staging", "staging"))
@@ -41,8 +42,12 @@ class WriterPreflight(unittest.TestCase):
         self.live = {}
         self.reads = []
         self.writes = []
+        self.standing = successful
 
     def api(self, row, create=False):
+        if row["metadata"].get("namespace") == "platform-access":
+            self.assertFalse(create, "platform-access owns this grant")
+            return self.standing(row)
         key = object_key(row)
         if create:
             self.writes.append(key)
@@ -114,6 +119,143 @@ class WriterPreflight(unittest.TestCase):
             self.run_writer(race)
         self.assertEqual(self.reads.count(key), 2)
         self.assertEqual(self.writes, [])
+
+
+    def test_missing_or_different_machine_grant_blocks_all_writes(self):
+        def other_role(row):
+            return successful(row | {"spec": row["spec"] | {"role": "roles/owner"}})
+
+        def deleting(row):
+            seen = successful(row)
+            seen["metadata"]["deletionTimestamp"] = "2026-01-01T00:00:00Z"
+            return seen
+
+        for self.standing in (lambda row: None, other_role, deleting):
+            with self.assertRaisesRegex(ValueError, "Merge and sync it in platform-access first"):
+                self.run_writer()
+            self.assertEqual(self.writes, [])
+
+    def test_cluster_waits_for_the_machine_grants(self):
+        slept = []
+
+        def not_ready_before_the_wait(row):
+            return successful(row) if slept else dict(row)
+
+        self.standing = not_ready_before_the_wait
+        with patch.object(runner.time, "sleep", lambda _: slept.append(list(self.writes))):
+            self.run_writer()
+        (written,) = slept
+        self.assertIn("IAMServiceAccount/gke-dev-nodes", written)
+        self.assertNotIn("ContainerCluster/dev-primary", written)
+        self.assertIn("ContainerCluster/dev-primary", self.writes)
+
+    def test_writer_never_requests_a_machine_grant(self):
+        for environment, slug in plan.TARGETS.items():
+            cfg = dict(settings(), environment=environment, groups=GROUPS)
+            request = env(slug)
+            if environment == "production":
+                snapshot = cfg["registry"]
+                snapshot["domains"][0]["environments"].append(environment)
+                request.update(registryDigest=plan.registry_digest(snapshot))
+            node = f"gke-{slug}-nodes@"
+            grants = [r for r in resources(cfg, request) if r["kind"] == "IAMPolicyMember"]
+            self.assertFalse([r for r in grants if node in r["spec"]["member"]])
+
+    def test_writer_looks_for_exactly_these_machine_grants(self):
+        # Written out in full. platform-access must hold the same names and specs.
+        cases = {
+            "development": (
+                "dev-node-runtime",
+                "dev-node-pull",
+                "projects/example-dev-platform",
+                "serviceAccount:gke-dev-nodes@example-dev-platform.iam.gserviceaccount.com",
+            ),
+            "staging": (
+                "staging-node-runtime",
+                "staging-node-pull",
+                "projects/example-staging-platform",
+                "serviceAccount:gke-staging-nodes@example-staging-platform.iam.gserviceaccount.com",
+            ),
+            "production": (
+                "prod-node-runtime",
+                "prod-node-pull",
+                "projects/example-prod-platform",
+                "serviceAccount:gke-prod-nodes@example-prod-platform.iam.gserviceaccount.com",
+            ),
+        }
+        self.assertEqual(set(cases), set(plan.TARGETS))
+        cfg = settings()
+        cfg["registry"]["domains"][0]["environments"].append("production")
+        for environment, (runtime, pull, project, member) in cases.items():
+            expected = [
+                {
+                    "apiVersion": "iam.cnrm.cloud.google.com/v1beta1",
+                    "kind": "IAMPolicyMember",
+                    "metadata": {"namespace": "platform-access", "name": name},
+                    "spec": {
+                        "resourceRef": {
+                            "apiVersion": "resourcemanager.cnrm.cloud.google.com/v1beta1",
+                            "kind": "Project",
+                            "external": project,
+                        },
+                        "role": role,
+                        "member": member,
+                    },
+                }
+                for name, role in (
+                    (runtime, "roles/container.defaultNodeServiceAccount"),
+                    (pull, "roles/artifactregistry.reader"),
+                )
+            ]
+            with self.subTest(environment=environment):
+                found = plan.standing_grants(dict(cfg, environment=environment))
+                self.assertEqual(found, expected)
+
+    def test_machine_grants_that_never_turn_ready_stop_the_install(self):
+        now = [0]
+
+        def sleep(seconds):
+            now[0] += seconds
+            self.assertLess(now[0], 3600, "Kubernetes stops the job here, so the writer must stop first")
+
+        self.standing = dict
+        with (
+            patch.object(runner.time, "monotonic", lambda: now[0]),
+            patch.object(runner.time, "sleep", sleep),
+            self.assertRaisesRegex(ValueError, "readiness timeout: dev-node-runtime,dev-node-pull"),
+        ):
+            self.run_writer()
+        self.assertIn("IAMServiceAccount/gke-dev-nodes", self.writes)
+        self.assertNotIn("ContainerCluster/dev-primary", self.writes)
+
+    def test_each_call_goes_to_the_namespace_of_its_object(self):
+        api = "https://kubernetes.default.svc/apis/iam.cnrm.cloud.google.com/v1beta1/namespaces/"
+        (account,) = [r for r in self.plan if object_key(r) == "IAMServiceAccount/gke-dev-nodes"]
+        grant = plan.standing_grants(self.cfg)[0]
+        sent = []
+
+        def urlopen(request, **_):
+            sent.append((request.get_method(), request.full_url))
+            return StringIO("{}")
+
+        with (
+            tempfile.TemporaryDirectory() as path,
+            patch.object(runner, "SA", Path(path)),
+            patch.object(runner.ssl, "create_default_context"),
+            patch.object(runner, "urlopen", urlopen),
+        ):
+            (Path(path) / "token").write_text("made-up")
+            runner.call(account)
+            runner.call(account, create=True)
+            runner.call(grant)
+        self.assertEqual(
+            sent,
+            [
+                ("GET", api + "environments/iamserviceaccounts/gke-dev-nodes"),
+                ("POST", api + "environments/iamserviceaccounts"),
+                ("GET", api + "platform-access/iampolicymembers/dev-node-runtime"),
+            ],
+        )
 
 
 class DomainGroups(unittest.TestCase):

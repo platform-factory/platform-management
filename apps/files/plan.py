@@ -11,6 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 NS = "environments"
+ACCESS_NS = "platform-access"
 TARGETS = {"development": "dev", "staging": "staging", "production": "prod"}
 RESERVED = {
     "platform",
@@ -487,6 +488,31 @@ def validate_bootstrap(cfg, env, installer_email, management_project):
     )
 
 
+def standing_grants(cfg):
+    """What the machines need from platform-access. The runner waits for it, never creates it."""
+    slug, host = TARGETS[environment(cfg)], project_ids(cfg)[0]
+    return [
+        {
+            "apiVersion": "iam.cnrm.cloud.google.com/v1beta1",
+            "kind": "IAMPolicyMember",
+            "metadata": {"namespace": ACCESS_NS, "name": f"{slug}-{name}"},
+            "spec": {
+                "resourceRef": {
+                    "apiVersion": "resourcemanager.cnrm.cloud.google.com/v1beta1",
+                    "kind": "Project",
+                    "external": "projects/" + host,
+                },
+                "role": "roles/" + role,
+                "member": f"serviceAccount:gke-{slug}-nodes@{host}.iam.gserviceaccount.com",
+            },
+        }
+        for name, role in (
+            ("node-runtime", "container.defaultNodeServiceAccount"),
+            ("node-pull", "artifactregistry.reader"),
+        )
+    ]
+
+
 def batches(cfg, env, installer_email, management_project):
     validate_bootstrap(cfg, env, installer_email, management_project)
     host, *projects = project_ids(cfg)
@@ -592,16 +618,8 @@ def batches(cfg, env, installer_email, management_project):
             ]
         ),
     )
-    node_email = f"{node}@{host}.iam.gserviceaccount.com"
-    access = [
-        grant(
-            host,
-            f"{slug}-node-runtime",
-            "serviceAccount:" + node_email,
-            "container.defaultNodeServiceAccount",
-        ),
-        grant(host, f"{slug}-node-pull", "serviceAccount:" + node_email, "artifactregistry.reader"),
-    ]
+    # Team grants stay here, because a group's address comes from private settings.
+    access = []
     for domain in domains:
         if "groupEmail" not in domain:
             continue
