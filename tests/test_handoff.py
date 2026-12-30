@@ -130,15 +130,21 @@ class Handoff(unittest.TestCase):
                 f"gitOwner=example-enterprise,managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}"]
         docs = list(yaml.safe_load_all(subprocess.check_output(helm)))
         contexts = {
-            d["metadata"]["namespace"]: d["spec"]["googleServiceAccount"].split("@")
+            d["metadata"]["namespace"]: d["spec"]
             for d in docs
             if d["kind"] == "ConfigConnectorContext"
         }
         self.assertEqual(
             contexts,
             {
-                "environments": ["pf-management-kcc", PROJECT + ".iam.gserviceaccount.com"],
-                "platform-access": ["pf-platform-access", PROJECT + ".iam.gserviceaccount.com"],
+                space: {
+                    "googleServiceAccount": f"{account}@{PROJECT}.iam.gserviceaccount.com",
+                    "stateIntoSpec": "Absent",
+                }
+                for space, account in (
+                    ("environments", "pf-management-kcc"),
+                    ("platform-access", "pf-platform-access"),
+                )
             },
         )
         (project,) = [d["spec"] for d in docs if d["kind"] == "AppProject"]
