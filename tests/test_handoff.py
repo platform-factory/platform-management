@@ -86,11 +86,21 @@ class Handoff(unittest.TestCase):
                 inside = [d for d in docs if d["metadata"].get("namespace") == "platform-access"]
                 self.assertCountEqual(
                     [d["kind"] for d in inside],
-                    ["ConfigConnectorContext"] + (["Role", "RoleBinding"] if enable else []),
+                    ["ConfigConnectorContext", "Role", "RoleBinding"],
                 )
-                for role in (d for d in inside if d["kind"] == "Role"):
-                    reads = {"apiGroups": ["iam.cnrm.cloud.google.com"], "resources": ["iampolicymembers"]}
-                    self.assertEqual(role["rules"], [dict(reads, verbs=["get"])])
+                (role,) = [d for d in inside if d["kind"] == "Role"]
+                self.assertEqual(role["metadata"]["name"], "environment-writer")
+                reads = {"apiGroups": ["iam.cnrm.cloud.google.com"], "resources": ["iampolicymembers"]}
+                self.assertEqual(role["rules"], [dict(reads, verbs=["get"])] if enable else [])
+                (binding,) = [d for d in inside if d["kind"] == "RoleBinding"]
+                self.assertEqual(
+                    binding["roleRef"],
+                    {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "environment-writer"},
+                )
+                self.assertEqual(
+                    binding["subjects"],
+                    [{"kind": "ServiceAccount", "name": "environment-writer", "namespace": "environments"}],
+                )
                 jobs = [j for j in docs if j["kind"] == "Job"]
                 if enable:
                     self.assertEqual(
@@ -138,9 +148,22 @@ class Handoff(unittest.TestCase):
         self.assertEqual(project["destinations"], [place])
         self.assertEqual(project["clusterResourceWhitelist"], [])
         self.assertEqual(
-            [k["kind"] for k in project["namespaceResourceWhitelist"]],
-            ["IAMPolicyMember", "IAMWorkloadIdentityPoolProvider"],
+            project["namespaceResourceWhitelist"],
+            [
+                {"group": "iam.cnrm.cloud.google.com", "kind": "IAMPolicyMember"},
+                {"group": "iam.cnrm.cloud.google.com", "kind": "IAMWorkloadIdentityPoolProvider"},
+            ],
         )
+        # Argo CD must never remove these by itself, or nothing looks after the grants.
+        (space,) = [d for d in docs if d["kind"] == "Namespace" and d["metadata"]["name"] == "platform-access"]
+        (context,) = [
+            d
+            for d in docs
+            if d["kind"] == "ConfigConnectorContext" and d["metadata"]["namespace"] == "platform-access"
+        ]
+        for kept in (space, context):
+            options = kept["metadata"]["annotations"]["argocd.argoproj.io/sync-options"].split(",")
+            self.assertLessEqual({"Prune=false", "Delete=false"}, set(options), kept["kind"])
         apps = [d for d in docs if d["kind"] == "Application"]
         self.assertEqual(
             [a["spec"] for a in apps],

@@ -1,5 +1,5 @@
 {{- /*
-Applies the platform-access repository: who may do what in Google Cloud.
+Applies the platform-access repository: what the machines may do and who may upload images.
 Its own namespace gives it its own Google identity, apart from the one that builds environments.
 */ -}}
 apiVersion: v1
@@ -62,18 +62,22 @@ spec:
     server: https://kubernetes.default.svc
     namespace: platform-access
 {{- end }}
-{{- if include "management.bootstraps" . | mustFromJson }}
 ---
 # Lets the environment writer see the grants it waits for. It cannot change them.
+# Always drawn, because nothing is pruned: empty rules are what ends the access after an install.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   name: environment-writer
   namespace: platform-access
+{{- if include "management.bootstraps" . | mustFromJson }}
 rules:
   - apiGroups: ["iam.cnrm.cloud.google.com"]
     resources: ["iampolicymembers"]
     verbs: ["get"]
+{{- else }}
+rules: []
+{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -88,4 +92,3 @@ subjects:
   - kind: ServiceAccount
     name: environment-writer
     namespace: environments
-{{- end }}
