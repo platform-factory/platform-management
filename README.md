@@ -4,19 +4,21 @@ Terraform bootstraps the management cluster and its Argo CD root. Management run
 
 Management also applies [platform-access](https://github.com/platform-factory/platform-access), which holds what the machines may do and who may upload images. It uses a separate Google identity, `pf-platform-access`, in its own namespace. That limits mistakes. It does not contain a takeover, because whoever controls this cluster controls both identities. [platform-bootstrap](https://github.com/platform-factory/platform-bootstrap/tree/main/management) creates that identity, so run its `admin` step before the first sync here. Two kinds of grant stay in this repository because they come from private settings: the expiring installer grant and team grants.
 
-Management applies [platform-network](https://github.com/platform-factory/platform-network) too. It lists each environment's network, and its public address if it has one. It uses the same namespace and the same Google identity as the writer, because each cluster names its network there. The writer waits for these objects and never creates them. It still attaches each domain's project to the shared network, because it also creates those projects.
+Management applies [platform-network](https://github.com/platform-factory/platform-network) too. It lists each environment's network, its public address if it has one, and the private way for logs and metrics to reach `shared-prod`. It uses the same namespace and the same Google identity as the writer, because each cluster names its network there. The writer waits for these objects and never creates them. It still attaches each domain's project to the shared network, because it also creates those projects.
 
 Each request plans a Shared VPC host project, a GKE cluster and one attached project for each approved domain. The [multi-domain trial](https://github.com/platform-factory/platform-factory/blob/main/docs/releases/adoption-candidate/README.md) tests this offline with other organizations, teams and workloads. A plan gives nobody permission to deploy.
 
 ## Environments
 
-Every `apps/files/<folder>.json` is one environment. There is no other list of them here. This installation has three, and all of them have `bootstrap` switched off:
+Every `apps/files/<folder>.json` is one environment. There is no other list of them here. This installation declares five, and all of them have `bootstrap` switched off. **The two shared ones are not created yet.** [ADR-0038](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0038-two-shared-services-environments.md) says what they are for.
 
 | Declaration | Environment | Cluster | Project suffixes |
 |---|---|---|---|
 | [dev.json](apps/files/dev.json) | `development` | `dev-primary` | `-dev-platform`, `-dev-<domain>` |
 | [staging.json](apps/files/staging.json) | `staging` | `staging-primary` | `-staging-platform`, `-staging-<domain>` |
 | [prod.json](apps/files/prod.json) | `production` | `prod-primary` | `-prod-platform`, `-prod-<domain>` |
+| [sharednp.json](apps/files/sharednp.json) | `shared-nonprod` | `sharednp-primary` | `-sharednp-platform`, `-sharednp-<domain>` |
+| [sharedprd.json](apps/files/sharedprd.json) | `shared-prod` | `sharedprd-primary` | `-sharedprd-platform`, `-sharedprd-<domain>` |
 
 You choose the names and how many there are. `production: true` is what allows a public address, whatever the environment is called. Shared tools, such as a place that collects every cluster's logs, can run in an environment of their own, with a domain that may run only there.
 
@@ -89,7 +91,7 @@ For another environment, the last word is its name, not its folder.
 Before merging a new request, follow the [handoff checks](#rehearse-an-isolated-handoff). Confirm billing capacity. If installations share this branch, include the intended project hash in `managementTarget`. Omitting it targets every installation on that branch. Then prepare the two other repositories. Their Argo CD applications appear after the first `management-root` sync, so do that sync while `bootstrap` is still `false`.
 
 - **Network.** Merge and sync the environment's folder in [platform-network](https://github.com/platform-factory/platform-network). The writer looks for fixed names, such as `dev-vpc` and `dev-subnet`.
-- **Grants.** Merge and sync the new cluster's grants in [platform-access](https://github.com/platform-factory/platform-access), both its own folder and `images`. Without the second, its services cannot download their images, and the writer does not notice. The names of each environment's two machine grants there, such as `dev-node-runtime` and `dev-node-pull`, are fixed, because the writer looks for them.
+- **Grants.** Merge the new cluster's grants in [platform-access](https://github.com/platform-factory/platform-access), and sync its own folder. **Sync `images` only after the writer has made the project and you see it in your own folder in Google Cloud.** Project IDs are first come, first served worldwide. If somebody else had taken yours, that sync would let their machines read your images. Without it, the new cluster's services cannot download their images, and the writer does not notice. The names of each environment's two machine grants there, such as `dev-node-runtime` and `dev-node-pull`, are fixed, because the writer looks for them.
 
 Both show errors until the project, its APIs and its machine account exist. Then they turn Ready by themselves, because Config Connector keeps trying. It tries again within about 2 minutes after an error from Google. An object that waits for another object can take up to 15 minutes to notice it, and several can wait in a row. If the writer runs out of time, sync again. It continues where it stopped.
 
@@ -102,6 +104,25 @@ The Python jobs use pinned image digests and download checksum-verified Helm, ku
 3. Check `environment-writer-<folder>` and `child-installer-<folder>` in the management `environments` namespace, such as `environment-writer-staging`. Confirm the VPC attachment, cluster identity, child `argocd/workload-root`, each domain project and namespace independently. Inspect only redacted status details. Then run the [comparison](https://github.com/platform-factory/platform-access#what-the-comparison-reads) in platform-access. The writer trusts the Ready mark on the network and the two machine grants. The mark on a grant can stay for a while after the grant is gone from Google Cloud. There is no automatic rollback of cloud objects.
 4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. Future workload syncs remain manual on the child cluster. With both installers retired, verify that the `child-installer` and `environment-writer` Roles in the `environments` namespace have empty rules, and the `environment-writer` Role in `platform-access` too.
 5. The conditional installer grant expires at its original cutoff. To revoke it early, verify the completed job, project, service account and exact condition. Retire only the matching Config Connector IAMPolicyMember with its existing abandon policy, then remove that exact conditional IAM binding. Check that the installer has no remaining Container Admin binding in the child project.
+
+### Buckets
+
+A service asks for a bucket in its own repository, in `resources/<folder>/storage.yaml`. Management makes it, so a workload cluster needs neither Config Connector nor rights in Google Cloud. [platform-config](https://github.com/platform-factory/platform-config/tree/main/fleet#disks-and-buckets) explains the request. An environment gives a bucket only to the services its declaration names:
+
+```json
+"buckets": {
+  "platformProject": "example-live-platform",
+  "platformNumber": "123456789012",
+  "revision": "<a commit of platform-config>",
+  "services": ["observe/loki", "observe/mimir"]
+}
+```
+
+- `platformProject` is the environment's platform project, and `platformNumber` its number. Google picks it when the project is created, so add `buckets` after that: `gcloud projects describe "$PLATFORM_PROJECT" --format='value(projectNumber)'`.
+- `revision` is the commit whose `fleet/storage` chart turns a request into objects. The chart decides what is possible: one private bucket in the domain's own project, and access for that service's own workloads.
+- `services` must also have `bucket: true` under `allowances` in platform-config, which opens the network. `scripts/check_repositories.py` compares the two.
+
+After a `management-root` sync, each service has an Application named `bucket-<folder>-<domain>-<service>`. Read what it would change, then sync it. The bucket needs Google's storage service, which is on in every new project. A later change to the request waits for the next sync. If it asks for less, sync with Prune, or the old access stays. Nothing here deletes a bucket: take the service out of the list and the bucket stays, with its data and its cost.
 
 ### Public web addresses
 

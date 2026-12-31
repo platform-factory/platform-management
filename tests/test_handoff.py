@@ -178,6 +178,9 @@ class Handoff(unittest.TestCase):
             "ComputeFirewall",
             "ComputeAddress",
             "ComputeSecurityPolicy",
+            # The private way to shared-prod.
+            "ComputeForwardingRule",
+            "ComputeServiceAttachment",
         ]
         certificates = [
             "CertificateManagerDNSAuthorization",

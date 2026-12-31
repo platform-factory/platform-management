@@ -1,8 +1,9 @@
 {{- /*
-Applies the platform-network repository: each environment's network, and its public address if it has one.
+Applies the platform-network repository: each environment's network, its public address if it has one, and the private
+way to shared-prod.
 It shares the "environments" namespace and its Google identity, because the clusters name their network there.
 */ -}}
-# Only this repository, this namespace and these twelve kinds.
+# Only this repository, this namespace and these fourteen kinds.
 apiVersion: argoproj.io/v1alpha1
 kind: AppProject
 metadata:
@@ -18,7 +19,7 @@ spec:
       namespace: environments
   clusterResourceWhitelist: []
   namespaceResourceWhitelist:
-    {{- range $kind := list "ComputeSharedVPCHostProject" "ComputeNetwork" "ComputeSubnetwork" "ComputeRouter" "ComputeRouterNAT" "ComputeFirewall" "ComputeAddress" "ComputeSecurityPolicy" }}
+    {{- range $kind := list "ComputeSharedVPCHostProject" "ComputeNetwork" "ComputeSubnetwork" "ComputeRouter" "ComputeRouterNAT" "ComputeFirewall" "ComputeAddress" "ComputeSecurityPolicy" "ComputeForwardingRule" "ComputeServiceAttachment" }}
     - group: compute.cnrm.cloud.google.com
       kind: {{ $kind }}
     {{- end }}

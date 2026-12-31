@@ -1,0 +1,85 @@
+{{- /*
+Makes the buckets that services ask for in resources/<folder>/storage.yaml of their own repository.
+Management does this, and not each cluster, so no other cluster needs Config Connector or rights in Google Cloud.
+
+An environment gives a bucket by naming the service under "buckets" in files/<folder>.json. The chart in
+platform-config decides what a request can become: one private bucket in the domain's own project, and access for
+that service's own workloads. It shares the "environments" namespace and its Google identity, which made the project.
+*/ -}}
+{{- range $folder := include "management.folders" . | mustFromJson }}
+{{- $env := $.Files.Get (printf "files/%s.json" $folder) | mustFromJson }}
+{{- with $env.buckets }}
+{{- $ending := printf "-%s-platform" $folder }}
+{{- if not (and (hasSuffix $ending (toString .platformProject)) (regexMatch "^[a-z][a-z0-9-]{4,28}[a-z0-9]$" (toString .platformProject)) (regexMatch "^[1-9][0-9]{5,18}$" (toString .platformNumber)) (regexMatch "^[0-9a-f]{40}$" (toString .revision)) (kindIs "slice" .services) .services) }}
+{{- fail (printf "%s.json: buckets needs the platformProject of this environment, its platformNumber, a revision and services" $folder) }}
+{{- end }}
+{{- $config := printf "https://github.com/%s/platform-config.git" (required "gitOwner required" $.Values.gitOwner) }}
+{{- range .services }}
+{{- if not (regexMatch "^[a-z][a-z0-9-]*/[a-z][a-z0-9-]*$" .) }}{{ fail (printf "%s.json: write a service in buckets as domain/service" $folder) }}{{ end }}
+{{- $domain := first (splitList "/" .) }}
+{{- $service := last (splitList "/" .) }}
+{{- $app := printf "bucket-%s-%s-%s" $folder $domain $service }}
+{{- $repo := printf "https://github.com/%s/%s" $.Values.gitOwner $service }}
+---
+# Only these two repositories, this namespace and these two kinds.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: {{ $app }}
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "3"
+spec:
+  sourceRepos:
+    - {{ $config | quote }}
+    - {{ $repo | quote }}
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: environments
+  clusterResourceWhitelist: []
+  namespaceResourceWhitelist:
+    - group: storage.cnrm.cloud.google.com
+      kind: StorageBucket
+    - group: iam.cnrm.cloud.google.com
+      kind: IAMPolicyMember
+---
+# Nothing is applied until an administrator syncs it.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: {{ $app }}
+  namespace: argocd
+  annotations:
+    # Last, because Argo CD waits for every earlier wave to be healthy, and these start empty.
+    argocd.argoproj.io/sync-wave: "6"
+spec:
+  project: {{ $app }}
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: environments
+  sources:
+    - repoURL: {{ $config | quote }}
+      targetRevision: {{ $env.buckets.revision | quote }}
+      path: fleet/storage
+      helm:
+        releaseName: bucket
+        valueFiles:
+          - {{ printf "$service/resources/%s/storage.yaml" $folder }}
+        # These win over anything written in the file.
+        valuesObject:
+          platform:
+            part: bucket
+            domain: {{ $domain | quote }}
+            service: {{ $service | quote }}
+            allowed: true
+            folder: {{ $folder | quote }}
+            location: {{ $env.region }}
+            domainProject: {{ printf "%s%s" (trimSuffix "platform" $env.buckets.platformProject) $domain }}
+            platformProject: {{ $env.buckets.platformProject }}
+            platformNumber: {{ $env.buckets.platformNumber | quote }}
+    - repoURL: {{ $repo | quote }}
+      targetRevision: main
+      ref: service
+{{- end }}
+{{- end }}
+{{- end }}
