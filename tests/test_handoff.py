@@ -100,6 +100,13 @@ class Handoff(unittest.TestCase):
                 )
                 docs = list(yaml.safe_load_all(subprocess.check_output(helm)))
                 self.assertFalse(any(d["kind"] == "Secret" for d in docs))
+                # Google's workaround for the garbage collector is here with or without a request.
+                (rule,) = [d for d in docs if d["kind"] == "ValidatingAdmissionPolicy"]
+                (switch,) = [d for d in docs if d["kind"] == "ValidatingAdmissionPolicyBinding"]
+                self.assertEqual(rule["metadata"]["name"], "deny-garbage-collector-proxy")
+                self.assertEqual(rule["spec"]["matchConstraints"]["resourceRules"][0]["operations"], ["CONNECT"])
+                self.assertEqual(len(rule["spec"]["matchConditions"]), 1)
+                self.assertEqual(switch["spec"], {"policyName": rule["metadata"]["name"], "validationActions": ["Deny"]})
                 contexts = [d["spec"] for d in docs if d["kind"] == "ConfigConnector"]
                 self.assertEqual(contexts, [{"mode": "namespaced", "stateIntoSpec": "Absent"}])
                 # Grants made in this namespace use another identity. They may come only from the
