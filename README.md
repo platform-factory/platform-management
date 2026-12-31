@@ -122,7 +122,7 @@ A service asks for a bucket in its own repository, in `resources/<folder>/storag
 - `revision` is the commit whose `fleet/storage` chart turns a request into objects. The chart decides what is possible: one private bucket in the domain's own project, and access for that service's own workloads.
 - `services` must also have `bucket: true` under `allowances` in platform-config, which opens the network. `scripts/check_repositories.py` compares the two.
 
-After a `management-root` sync, each service has an Application named `bucket-<folder>-<domain>-<service>`. Read what it would change, then sync it. The bucket needs Google's storage service, which is on in every new project. A later change to the request waits for the next sync. Nothing here deletes a bucket: take the service out of the list and the bucket stays, with its data and its cost.
+After a `management-root` sync, each service has an Application named `bucket-<folder>-<domain>-<service>`. Read what it would change, then sync it. The bucket needs Google's storage service, which is on in every new project. A later change to the request waits for the next sync. If it asks for less, sync with Prune, or the old access stays. Nothing here deletes a bucket: take the service out of the list and the bucket stays, with its data and its cost.
 
 ### Public web addresses
 

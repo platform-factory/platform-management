@@ -69,8 +69,8 @@ spec:
         valuesObject:
           platform:
             part: bucket
-            domain: {{ $domain }}
-            service: {{ $service }}
+            domain: {{ $domain | quote }}
+            service: {{ $service | quote }}
             allowed: true
             folder: {{ $folder | quote }}
             location: {{ $env.region }}
