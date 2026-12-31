@@ -51,6 +51,25 @@ def refused(check, *args):
     return []
 
 
+def connection(link, environments, network):
+    """The private way for logs and metrics to reach one environment. platform-config and platform-network both describe it."""
+    folder = {name: row["folder"] for name, row in environments.items()}
+    wrong = []
+    if folder.get(link["receiver"]) != network.RECEIVER:
+        wrong.append(f"platform-config sends to {link['receiver']}, but platform-network lets others into {network.RECEIVER}")
+    if sorted(folder.get(name, name) for name in link["senders"]) != sorted(network.SENDERS):
+        wrong.append(f"platform-config lets {sorted(link['senders'])} send, but platform-network lets in {sorted(network.SENDERS)}")
+    # A sender's file comes last, so it may not be there yet.
+    rows = [(folder.get(name), "ComputeAddress", "shared", "address", sender["address"], "location") for name, sender in link["senders"].items()]
+    rows.append((folder.get(link["receiver"]), "ComputeSubnetwork", "connection", "ipCidrRange", link["range"], "region"))
+    for place, kind, name, line, want, region in rows:
+        spec = written(network.ROOT, place).get((kind, f"{place}-{name}"), {}).get("spec")
+        if spec and (spec[line], spec[region]) != (want, link["region"]):
+            wrong.append(f"platform-config connects {place} through {want} in {link['region']}, "
+                         f"but platform-network has {spec[line]} in {spec[region]}")
+    return wrong
+
+
 def problems(checkouts):
     config, domains = checkouts / "platform-config/fleet/dev", checkouts / "platform-domains"
     values, catalog = read(config / "values.yaml"), read(domains / "catalog.yaml")
@@ -68,6 +87,8 @@ def problems(checkouts):
               for place, names in lists.items() for name in names if name not in plan.TARGETS]
     if sorted(network.MANAGEMENT) != sorted(plan.MANAGEMENT_RANGES):
         wrong.append("platform-network has other ranges for the management cluster")
+    if "connection" in values and hasattr(network, "RECEIVER"):  # Either may not have the connection yet.
+        wrong += connection(values["connection"], values["environments"], network)
     if network.PREFIX != access.PREFIX:
         wrong.append("platform-network and platform-access use different project prefixes")
     _, project, _, location, _, images = access.REGISTRY.split("/")
