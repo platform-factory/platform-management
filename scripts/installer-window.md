@@ -45,7 +45,7 @@ To recover an incomplete handoff, follow these steps:
 7. Confirm that the previous window has closed and the new one is approved. A new cutoff requests a distinct conditional binding. It can't shorten or revoke earlier access.
 8. Have an authorized operator install the approved copy, as described in [Authority and private settings](../README.md#authority-and-private-settings), and request a full `management-root` sync. Updating the Secret alone doesn't trigger the hooks.
 9. Verify both jobs and the child root.
-10. After handoff, retire the hooks by setting `bootstrap: false`.
+10. After handoff, retire the hooks: set `bootstrap: false`, merge the change, move `management-root` to the merged commit, and then sync it.
 11. Record the revision, outcome, and cutoff in the private operations record.
 
 Expired bindings can remain in policy. Review them separately during cleanup. Keep renewal out of scheduled jobs, workflows, and routine release procedures.

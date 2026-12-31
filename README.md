@@ -57,7 +57,7 @@ To add the environment, change each repository in this order:
    Replace `FOLDER` with the path of the folder that holds the four checkouts.
 
    The script reads files only. Run it again whenever one of the five changes an environment, because nothing runs it for you.
-7. Move `management-root` to the merged commit.
+7. Move `management-root` to the merged commit, and then sync it while `bootstrap` is still `false`.
 8. Create the environment as described in the [Authority and private settings](#authority-and-private-settings) and [Activation](#activation) sections. That is where the costs start.
 
 Services don't move there by themselves. Publish a new path in platform-config that includes the environment, and move every cluster to that commit before a service names the path.
@@ -163,7 +163,7 @@ Before you merge a new request, follow these steps:
 1. Follow the checks in the [Rehearse an isolated handoff](#rehearse-an-isolated-handoff) section.
 2. Confirm billing capacity.
 3. If installations share this branch, include the intended project hash in `managementTarget`. Omitting it targets every installation on that branch.
-4. While `bootstrap` is still `false`, do the first `management-root` sync. The Argo CD applications for platform-network and platform-access appear after it.
+4. While `bootstrap` is still `false`, sync `management-root` at a commit that contains the environment's file. The environment's Argo CD applications for platform-network and platform-access appear after it.
 5. Merge and sync the environment's folder in [platform-network](https://github.com/platform-factory/platform-network). The writer looks for fixed names, such as `dev-vpc` and `dev-subnet`.
 6. Merge the new cluster's grants in [platform-access](https://github.com/platform-factory/platform-access), and sync the environment's own folder. The names of each environment's two machine grants there, such as `dev-node-runtime` and `dev-node-pull`, are fixed, because the writer looks for them.
 
@@ -178,7 +178,7 @@ To turn on the request, follow these steps:
 1. Confirm that `fleetRevision` in the private settings is a commit where the child chart lists the environment and has its values file, such as [`values-staging.yaml`](https://github.com/platform-factory/platform-config/blob/main/fleet/dev/values-staging.yaml). Every environment uses the shared chart path `fleet/dev`. Development needs no values file, because the chart's defaults are for it.
 2. Confirm that platform-apps lists only services that should run there.
 3. Review a change that sets both `enabled` and `bootstrap` to `true` in the intended environment's declaration. Leave the other declarations unchanged.
-4. Merge the change, move `management-root` to the merged commit, and then sync it.
+4. Merge the change, move `management-root` to the merged commit, and then run a full sync. The sync starts the writer job, and then the installer job.
 
 The Python jobs use pinned image digests, and download checksum-verified archives of Helm, `kubectl`, and the Argo CD chart. Permit HTTPS access to Google APIs, Docker Hub, dl.k8s.io, get.helm.sh, and GitHub, including release assets. Workload nodes can reach upstream images through Network Address Translation (NAT).
 
@@ -204,7 +204,7 @@ To complete the handoff, follow these steps:
 6. In the management `environments` namespace, check `environment-writer-ENVIRONMENT_FOLDER` and `child-installer-ENVIRONMENT_FOLDER`, such as `environment-writer-staging`.
 7. Independently confirm the VPC attachment, the cluster identity, the child `argocd/workload-root`, and each domain project and namespace. In this step and the preceding one, inspect only redacted status details.
 8. Run the [platform-access comparison](https://github.com/platform-factory/platform-access#what-the-comparison-reads). The writer trusts the Ready mark on the network and the two machine grants. The mark on a grant can stay for a while after the grant is gone from Google Cloud. There is no automatic rollback of cloud objects.
-9. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. The child cluster's root sync remains manual.
+9. After a successful handoff, keep `enabled: true`, set `bootstrap: false`, and merge the change. Move `management-root` to the merged commit, and then sync it. Until you do, every full sync starts that environment's jobs again. The child cluster's root sync remains manual.
 10. After all environments have `bootstrap: false`, verify that the following Roles have empty rules:
     - `child-installer` and `environment-writer` in the `environments` namespace
     - `environment-writer` in the `platform-access` namespace
