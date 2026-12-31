@@ -1,0 +1,18 @@
+{
+  "enabled": true,
+  "bootstrap": false,
+  "environment": "shared-nonprod",
+  "production": false,
+  "cluster": "sharednp-primary",
+  "region": "us-central1",
+  "zone": "us-central1-a",
+  "spot": true,
+  "ranges": {
+    "nodes": "10.150.0.0/24",
+    "pods": "10.151.0.0/19",
+    "services": "10.152.0.0/22",
+    "master": "172.26.255.240/28"
+  },
+  "domainRevision": "ca43423cb6102a29d2a95e23cae3d3ebd8474ed6",
+  "registryDigest": "0d5cd9ad4a3b8e429c096e60fd95c09394dcafafaee5896beabc081d84f5ddb9"
+}

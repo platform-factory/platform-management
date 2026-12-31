@@ -1,0 +1,17 @@
+{
+  "enabled": true,
+  "bootstrap": false,
+  "environment": "shared-prod",
+  "production": true,
+  "cluster": "sharedprd-primary",
+  "region": "us-central1",
+  "zone": "us-central1-a",
+  "ranges": {
+    "nodes": "10.160.0.0/24",
+    "pods": "10.161.0.0/19",
+    "services": "10.162.0.0/22",
+    "master": "172.25.255.240/28"
+  },
+  "domainRevision": "ca43423cb6102a29d2a95e23cae3d3ebd8474ed6",
+  "registryDigest": "0d5cd9ad4a3b8e429c096e60fd95c09394dcafafaee5896beabc081d84f5ddb9"
+}

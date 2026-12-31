@@ -10,13 +10,15 @@ Each request plans a Shared VPC host project, a GKE cluster and one attached pro
 
 ## Environments
 
-Every `apps/files/<folder>.json` is one environment. There is no other list of them here. This installation has three, and all of them have `bootstrap` switched off:
+Every `apps/files/<folder>.json` is one environment. There is no other list of them here. This installation declares five, and all of them have `bootstrap` switched off. **The two shared ones are not created yet.** [ADR-0038](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0038-two-shared-services-environments.md) says what they are for.
 
 | Declaration | Environment | Cluster | Project suffixes |
 |---|---|---|---|
 | [dev.json](apps/files/dev.json) | `development` | `dev-primary` | `-dev-platform`, `-dev-<domain>` |
 | [staging.json](apps/files/staging.json) | `staging` | `staging-primary` | `-staging-platform`, `-staging-<domain>` |
 | [prod.json](apps/files/prod.json) | `production` | `prod-primary` | `-prod-platform`, `-prod-<domain>` |
+| [sharednp.json](apps/files/sharednp.json) | `shared-nonprod` | `sharednp-primary` | `-sharednp-platform`, `-sharednp-<domain>` |
+| [sharedprd.json](apps/files/sharedprd.json) | `shared-prod` | `sharedprd-primary` | `-sharedprd-platform`, `-sharedprd-<domain>` |
 
 You choose the names and how many there are. `production: true` is what allows a public address, whatever the environment is called. Shared tools, such as a place that collects every cluster's logs, can run in an environment of their own, with a domain that may run only there.
 
