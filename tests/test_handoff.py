@@ -20,8 +20,30 @@ import plan  # noqa: E402
 import runner  # noqa: E402
 import child  # noqa: E402
 
+# The tests bring their own environments, so they also pass in a copy with other names.
+# test_declared.py checks the real ones in apps/files.
+EXAMPLES = ROOT / "tests/environments"
 PROJECT = "example-management"
 INSTALLER = "pf-child-installer@" + PROJECT + ".iam.gserviceaccount.com"
+
+
+def use(folder):
+    """Plan with the environments declared in this folder."""
+    plan.HERE = runner.HERE = folder
+    plan.TARGETS.clear()
+    plan.TARGETS.update(plan.declared(folder))
+
+
+use(EXAMPLES)
+
+
+def chart_with(folder, tmp):
+    """Copy the chart into tmp, with the environments declared in this folder instead of the real ones."""
+    chart = Path(tmp) / "apps"
+    shutil.copytree(ROOT / "apps", chart, ignore=shutil.ignore_patterns("*.json"))
+    for path in folder.glob("*.json"):
+        shutil.copy(path, chart / "files")
+    return chart
 
 
 def settings():
@@ -61,8 +83,7 @@ def successful(resource):
 class Handoff(unittest.TestCase):
     def test_chart(self):
         with tempfile.TemporaryDirectory() as path:
-            charts = Path(path) / "apps"
-            shutil.copytree(ROOT / "apps", charts)
+            charts = chart_with(EXAMPLES, path)
             (charts / "files/staging.json").write_text(
                 json.dumps(dict(env("staging"), enabled=False, bootstrap=False)) + "\n"
             )
@@ -126,9 +147,10 @@ class Handoff(unittest.TestCase):
                     self.assertEqual(jobs, [])
 
     def test_other_repositories_are_fenced(self):
-        helm = [os.environ.get("HELM", "helm"), "template", "management-root", str(ROOT / "apps"), "--set",
-                f"gitOwner=example-enterprise,managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}"]
-        docs = list(yaml.safe_load_all(subprocess.check_output(helm)))
+        with tempfile.TemporaryDirectory() as path:
+            helm = [os.environ.get("HELM", "helm"), "template", "management-root", str(chart_with(EXAMPLES, path)), "--set",
+                    f"gitOwner=example-enterprise,managementProject={PROJECT},kccEmail=pf-management-kcc@{PROJECT}.iam.gserviceaccount.com,installerEmail={INSTALLER}"]
+            docs = list(yaml.safe_load_all(subprocess.check_output(helm)))
         contexts = {
             d["metadata"]["namespace"]: d["spec"]
             for d in docs
@@ -167,12 +189,12 @@ class Handoff(unittest.TestCase):
             "platform-access": (
                 "platform-access",
                 {"iam": ["IAMPolicyMember", "IAMWorkloadIdentityPoolProvider"]},
-                ["access-dev", "access-staging", "access-prod", "access-images"],
+                ["access-dev", "access-prod", "access-staging", "access-images"],
             ),
             "platform-network": (
                 "environments",
                 {"compute": compute, "certificatemanager": certificates},
-                ["network-dev", "network-staging", "network-prod"],
+                ["network-dev", "network-prod", "network-staging"],
             ),
         }
         projects = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "AppProject"}

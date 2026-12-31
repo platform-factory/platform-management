@@ -1,13 +1,11 @@
 import hashlib
 import json
 import os
-from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
 import yaml
-from test_handoff import ROOT, plan, env, settings
+from test_handoff import EXAMPLES, chart_with, plan, env, settings
 
 
 class Target(unittest.TestCase):
@@ -24,8 +22,7 @@ class Target(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "target"):
                 plan.validate_bootstrap(dict(cfg, projectPrefix=prefix), req, installer(other), other)
         with tempfile.TemporaryDirectory() as tmp:
-            chart = Path(tmp) / "apps"
-            shutil.copytree(ROOT / "apps", chart)
+            chart = chart_with(EXAMPLES, tmp)
             (chart / "files/staging.json").write_text(json.dumps(dict(env("staging"), bootstrap=False)))
             for target in (project, "other-mgmt"):
                 (chart / "files/dev.json").write_text(json.dumps(req))

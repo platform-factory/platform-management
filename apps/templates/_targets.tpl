@@ -1,14 +1,34 @@
+{{/*
+Every files/<folder>.json is one environment, and there is no other list of them. plan.py checks
+each file in full. This repeats only what decides a name in this chart.
+*/}}
+{{- define "management.folders" -}}
+{{- $folders := list -}}
+{{- range $path, $_ := .Files.Glob "files/*.json" -}}
+  {{- $folder := base $path | trimSuffix ".json" -}}
+  {{- if or (not (regexMatch "^[a-z][a-z0-9]{0,16}$" $folder)) (has $folder (list "images" "scripts" "mgmt" "y" "n" "yes" "no" "on" "off" "true" "false" "null")) -}}
+    {{- fail (printf "%s cannot name an environment" $path) -}}
+  {{- end -}}
+  {{- $folders = append $folders $folder -}}
+{{- end -}}
+{{- if not $folders }}{{ fail "no environment is declared" }}{{ end -}}
+{{- toJson $folders -}}
+{{- end -}}
+
 {{/* Only explicit bootstrap requests render hooks or installer read permissions. */}}
 {{- define "management.bootstraps" -}}
 {{- $active := list -}}
-{{- range $slug, $name := dict "dev" "development" "staging" "staging" "prod" "production" -}}
+{{- $names := dict -}}
+{{- range $slug := include "management.folders" . | mustFromJson -}}
   {{- $env := $.Files.Get (printf "files/%s.json" $slug) | mustFromJson -}}
   {{- if or (not (kindIs "bool" $env.enabled)) (not (kindIs "bool" $env.bootstrap)) -}}
     {{- fail (printf "%s enabled and bootstrap must be booleans" $slug) -}}
   {{- end -}}
-  {{- if or (ne $env.environment $name) (ne $env.cluster (printf "%s-primary" $slug)) -}}
+  {{- $name := required (printf "%s environment missing" $slug) $env.environment -}}
+  {{- if or (hasKey $names $name) (ne $env.cluster (printf "%s-primary" $slug)) -}}
     {{- fail (printf "%s target mismatch" $slug) -}}
   {{- end -}}
+  {{- $_ := set $names $name true -}}
   {{- $target := "" -}}
   {{- if hasKey $env "managementTarget" -}}
     {{- if or (not (kindIs "string" $env.managementTarget)) (not (regexMatch "^[a-f0-9]{64}$" $env.managementTarget)) -}}

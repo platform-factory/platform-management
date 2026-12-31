@@ -6,7 +6,11 @@ metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "3"
 data:
-  {{- range $file := list "dev.json" "staging.json" "prod.json" "plan.py" "runner.py" "child.py" }}
+  {{- $files := list "plan.py" "runner.py" "child.py" }}
+  {{- range include "management.folders" . | mustFromJson }}
+    {{- $files = append $files (printf "%s.json" .) }}
+  {{- end }}
+  {{- range $file := $files }}
   {{ $file }}: |
 {{ required (printf "%s missing" $file) ($.Files.Get (printf "files/%s" $file)) | indent 4 }}
   {{- end }}

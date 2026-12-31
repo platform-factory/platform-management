@@ -4,8 +4,6 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
-from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,7 +11,7 @@ from unittest.mock import patch
 
 import yaml
 
-from test_handoff import INSTALLER, PROJECT, ROOT, child, env, plan, resources, runner, settings
+from test_handoff import EXAMPLES, INSTALLER, PROJECT, chart_with, child, env, plan, resources, runner, settings
 
 
 def digest(value):
@@ -163,8 +161,7 @@ class Environments(unittest.TestCase):
 
     def test_bootstrap_switches(self):
         with tempfile.TemporaryDirectory() as path:
-            chart = Path(path) / "apps"
-            shutil.copytree(ROOT / "apps", chart)
+            chart = chart_with(EXAMPLES, path)
             cmd = [
                 os.environ.get("HELM", "helm"),
                 "template",

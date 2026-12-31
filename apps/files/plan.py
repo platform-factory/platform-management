@@ -12,7 +12,6 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 NS = "environments"
 ACCESS_NS = "platform-access"
-TARGETS = {"development": "dev", "staging": "staging", "production": "prod"}
 RESERVED = {
     "platform",
     "argocd",
@@ -26,6 +25,10 @@ RESERVED = {
     "configconnector-operator-system",
     "cert-manager",
 }
+# platform-access and platform-network have a folder with these names, and mgmt is management's own.
+RESERVED_FOLDERS = {"images", "scripts", "mgmt"}
+# YAML reads these as true, false or nothing, so a name would arrive in a cluster as something else.
+YAML_WORDS = {"y", "n", "yes", "no", "on", "off", "true", "false", "null"}
 MANAGEMENT_RANGES = ("10.240.0.0/24", "10.241.0.0/19", "10.242.0.0/22", "172.30.255.240/28")
 PRIVATE_RANGES = tuple(
     map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
@@ -97,8 +100,36 @@ def slug(value, limit=40):
     return (
         isinstance(value, str)
         and len(value) <= limit
+        and value not in YAML_WORDS
         and re.fullmatch("[a-z][a-z0-9]*(?:-[a-z0-9]+)*", value)
     )
+
+
+def declared(folder):
+    """Every <folder>.json beside this file is one environment. Return {its name: <folder>}.
+
+    <folder> is part of the name of the cluster, the projects, the network and the grants. It is
+    one word without a hyphen, so "dev-orders" can only mean orders in dev, whatever a fork adds.
+    """
+    found = {}
+    for path in sorted(Path(folder).glob("*.json")):
+        env, short = load(path), path.stem
+        check(re.fullmatch("[a-z][a-z0-9]{0,16}", short), f"{path.name}: name it with one short word")
+        check(short not in RESERVED_FOLDERS | YAML_WORDS, f"{path.name}: this name is taken")
+        name = env.get("environment")
+        check(slug(name), f"{path.name}: invalid environment name")
+        check(name not in found, f"{path.name}: {name} already has a file")
+        check(env.get("cluster") == short + "-primary", f"{path.name}: the cluster is {short}-primary")
+        # The name decides nothing. This mark does.
+        check(isinstance(env.get("production"), bool), f"{path.name}: production is true or false")
+        # Google can take a Spot machine back at any time. It is easy to copy this line by mistake.
+        check(not (env["production"] and env.get("spot")), f"{path.name}: production cannot use spot")
+        found[name] = short
+    check(found, "no environment is declared")
+    return found
+
+
+TARGETS = declared(HERE)
 
 
 def registry_digest(snapshot):
@@ -128,6 +159,8 @@ def registrations(snapshot, target):
             slug(name)
             and not name.startswith(("kube-", "gke-", "cnrm-", "istio-", "kgateway-", "platform-"))
             and name not in RESERVED
+            # The clusters refuse these too, but only after everything is paid for.
+            and name.partition("-")[0] not in TARGETS.values()
             and name not in by_name,
             "invalid, duplicate or reserved domain",
         )
@@ -280,6 +313,7 @@ def approved(env, snapshot):
     check(name in TARGETS and env["cluster"] == TARGETS[name] + "-primary", "unapproved target")
     check(env["region"] == "us-central1" and env["zone"] == "us-central1-a", "unapproved location")
     check(isinstance(env.get("spot", False), bool), "spot must be true or false")
+    check(isinstance(env.get("production"), bool), "production must be true or false")
     public_routes(env)
     check(set(env["ranges"]) == {"master", "pods", "services", "nodes"}, "incomplete network")
     reserved = [ipaddress.IPv4Network(x) for x in MANAGEMENT_RANGES]
@@ -287,6 +321,9 @@ def approved(env, snapshot):
         if other != name:
             peer = load(HERE / (slug + ".json"))
             reserved.extend(ipaddress.IPv4Network(x) for x in peer["ranges"].values())
+            # DNS can lead a name to one of them only.
+            shared = public_domain(env) and public_domain(env) == peer.get("publicDomain")
+            check(not shared, f"{other} already has this public domain")
     for key, cidr in env["ranges"].items():
         net = ipaddress.IPv4Network(cidr)
         check(
@@ -310,7 +347,7 @@ def public_domain(env):
         ),
         "invalid public domain",
     )
-    check(domain == "" or env["environment"] == "production", "only production can be public")
+    check(domain == "" or env["production"], "only production can be public")
     return domain
 
 
@@ -493,8 +530,8 @@ def standing_grants(cfg):
 def standing_network(cfg, env):
     """What the cluster needs from platform-network. The runner waits for it, never creates it.
 
-    Only what must match the settings here is filled in: the project, the public domain and the
-    subnet's ranges. platform-network decides everything else.
+    Only what must match the settings here is filled in: the project, the region, the public
+    domain and the subnet's ranges. platform-network decides everything else.
     """
     slug, ranges, host = TARGETS[environment(cfg)], env["ranges"], project_ids(cfg)[0]
     names = list(NETWORK.items())
@@ -513,9 +550,13 @@ def standing_network(cfg, env):
         notes = {ANNOTATION + "project-id": host} if compute else {}
         spec = {} if compute else {"projectRef": {"name": host}}
         if kind == "ComputeSubnetwork":
-            spec = subnet
+            spec = dict(subnet)
+        if kind in ("ComputeSubnetwork", "ComputeRouter", "ComputeRouterNAT"):
+            spec["region"] = env["region"]
         if kind == "CertificateManagerDNSAuthorization":
             spec["domain"] = public_domain(env)
+        if kind == "CertificateManagerCertificateMapEntry":
+            spec["hostname"] = "*." + public_domain(env)
         rows.append(
             {
                 "apiVersion": ("compute" if compute else "certificatemanager")
@@ -731,11 +772,11 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("action", choices=["check", "render"])
     cli.add_argument("settings", type=Path)
-    cli.add_argument("--environment", type=Path, default=HERE / "dev.json")
+    cli.add_argument("--environment", type=Path, help="default: the file of the settings' environment")
     args = cli.parse_args()
     settings = load(args.settings)
     validate(settings)
-    target = load(args.environment)
+    target = load(args.environment or HERE / (TARGETS[environment(settings)] + ".json"))
     check(environment(settings) == target["environment"], "settings target mismatch")
     if args.action == "render":
         mgmt = os.environ["MANAGEMENT_PROJECT"]

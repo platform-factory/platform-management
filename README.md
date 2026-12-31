@@ -4,15 +4,51 @@ Terraform bootstraps the management cluster and its Argo CD root. Management run
 
 Management also applies [platform-access](https://github.com/platform-factory/platform-access), which holds what the machines may do and who may upload images. It uses a separate Google identity, `pf-platform-access`, in its own namespace. That limits mistakes. It does not contain a takeover, because whoever controls this cluster controls both identities. [platform-bootstrap](https://github.com/platform-factory/platform-bootstrap/tree/main/management) creates that identity, so run its `admin` step before the first sync here. Two kinds of grant stay in this repository because they come from private settings: the expiring installer grant and team grants.
 
-Management applies [platform-network](https://github.com/platform-factory/platform-network) too. It lists each environment's network and production's public address. It uses the same namespace and the same Google identity as the writer, because each cluster names its network there. The writer waits for these objects and never creates them. It still attaches each domain's project to the shared network, because it also creates those projects.
+Management applies [platform-network](https://github.com/platform-factory/platform-network) too. It lists each environment's network, and its public address if it has one. It uses the same namespace and the same Google identity as the writer, because each cluster names its network there. The writer waits for these objects and never creates them. It still attaches each domain's project to the shared network, because it also creates those projects.
 
 Each request plans a Shared VPC host project, a GKE cluster and one attached project for each approved domain. The [multi-domain trial](https://github.com/platform-factory/platform-factory/blob/main/docs/releases/adoption-candidate/README.md) tests this offline with other organizations, teams and workloads. A plan gives nobody permission to deploy.
 
-| Declaration | Cluster | Project suffixes | Mode |
+## Environments
+
+Every `apps/files/<folder>.json` is one environment. There is no other list of them here. This installation has three, and all of them have `bootstrap` switched off:
+
+| Declaration | Environment | Cluster | Project suffixes |
 |---|---|---|---|
-| [Development](apps/files/dev.json) | `dev-primary` | `-dev-platform`, `-dev-<domain>` | Bootstrap disabled by default |
-| [Staging](apps/files/staging.json) | `staging-primary` | `-staging-platform`, `-staging-<domain>` | Bootstrap disabled by default |
-| [Production](apps/files/prod.json) | `prod-primary` | `-prod-platform`, `-prod-<domain>` | Bootstrap disabled by default |
+| [dev.json](apps/files/dev.json) | `development` | `dev-primary` | `-dev-platform`, `-dev-<domain>` |
+| [staging.json](apps/files/staging.json) | `staging` | `staging-primary` | `-staging-platform`, `-staging-<domain>` |
+| [prod.json](apps/files/prod.json) | `production` | `prod-primary` | `-prod-platform`, `-prod-<domain>` |
+
+You choose the names and how many there are. `production: true` is what allows a public address, whatever the environment is called. Shared tools, such as a place that collects every cluster's logs, can run in an environment of their own, with a domain that may run only there.
+
+**Keep the file for as long as the environment exists.** It also reserves the environment's address ranges.
+
+### Add an environment
+
+Pick a name, such as `live`, and a folder. The folder is part of every name in Google Cloud, so it is one short word of lowercase letters and digits, without a hyphen. It can be the same word. Neither can be a word that YAML reads as true, false or nothing, such as `no` or `on`. A project ID may have at most 30 characters: your prefix, the folder and the longest domain name (or `platform`), with a hyphen between them.
+
+Steps 1 to 5 create nothing and cost nothing. In steps 3 and 4, change `scripts/check.py` in a pull request of its own first, because those repositories refuse both in one.
+
+1. **[platform-config](https://github.com/platform-factory/platform-config/tree/main/fleet#environments-and-paths).** Add it under `environments` in `fleet/dev/values.yaml`. Copy `values-staging.yaml` to `values-<name>.yaml` and change the name inside.
+2. **[platform-domains](https://github.com/platform-factory/platform-domains).** Add the name to `environments` in `catalog.yaml`, and to the `domain.yaml` of every domain that may run there.
+3. **[platform-network](https://github.com/platform-factory/platform-network#add-an-environment).** Add it to `ENVIRONMENTS` in `scripts/check.py`. Then copy a folder, and choose address ranges that nothing else uses.
+4. **[platform-access](https://github.com/platform-factory/platform-access#add-an-environment).** Add it to `ENVIRONMENTS` in `scripts/check.py`, with its domains. Then copy a folder and add its grant in `images/pull.yaml`.
+5. **Here.** Copy `staging.json` to `<folder>.json`, and leave `bootstrap` at `false`.
+   - Change `environment`, `production` and `cluster`.
+   - Use the `ranges` from step 3, with the same number after each slash as staging has.
+   - Remove `spot` if it is production. Staging runs on [Spot machines](#spot-machines), which Google can take back at any time.
+   - For a public address, add [the two public fields](#public-web-addresses).
+   - `domainRevision` and `registryDigest` still have staging's values. The [installation inputs](#installation-inputs) say how to make yours. The writer refuses to start until they are right.
+6. **Compare all five.** Put checkouts of the other four side by side in one folder, then run this. It reads files only. Run it again whenever one of the five changes an environment, because nothing runs it for you.
+
+   ```sh
+   python3 scripts/check_repositories.py FOLDER
+   ```
+
+Then move `management-root` to the merged commit, and create the environment with the [private settings](#authority-and-private-settings) and [activation](#activation) below. That is where the costs start.
+
+Services do not move there by themselves. Publish a new path in platform-config that includes it, and move every cluster to that commit before a service names the path.
+
+Region, zone and machine size are the same for every environment. Secret delivery and telemetry in platform-config still know only the three names above.
 
 ## Installation inputs
 
@@ -33,7 +69,7 @@ Start with `bootstrap` set to `false` in every declaration. The chart installs t
 
 - Bind only the namespaced controller in `cnrm-system` to the management Config Connector identity. It needs project creation and [Shared VPC administration](https://docs.cloud.google.com/vpc/docs/provisioning-shared-vpc) on an isolated folder, billing linkage on the chosen account, and the necessary service usage, IAM, network, node identity and GKE permissions in the new projects. Check effective grants after creation. [Project creator ownership](https://docs.cloud.google.com/resource-manager/docs/access-control-proj) can confer wider access than needed. Review those grants independently.
 - Verify every derived project ID is unused before a new installation. Config Connector can acquire existing resources by name. Reserve the network ranges in the declaration, and use the same ones in platform-network. The planner checks them against the other environments and management defaults. The writer stops if the two places differ. Check routes to other connected networks independently.
-- Make a separate copy of [settings.example.json](settings.example.json) per environment at a private absolute path outside Git. Supply the billing ID, numeric folder ID as a string, project prefix, `enabled: true` and a UTC `installerExpiresAt` within six hours, formatted like `2026-12-13T17:00:00Z`. Development accepts a 3–15 character prefix. Staging requires 3–13 characters and the additional field `"environment": "staging"`. Production accepts 3–15 characters with `"environment": "production"`. An omitted environment means development. Use a shorter prefix when necessary to keep every project ID within 30 characters. The reserved-project shortcut applies only to development. For a new, fully billed installation, the [preflight check](scripts/preflight.py) requires more than 85 minutes left in that six-hour window.
+- Make a separate copy of [settings.example.json](settings.example.json) per environment at a private absolute path outside Git. Supply the billing ID, numeric folder ID as a string, project prefix, `enabled: true` and a UTC `installerExpiresAt` within six hours, formatted like `2026-12-13T17:00:00Z`. Name the environment in the additional field `"environment"`, such as `"staging"`. An omitted environment means development. The prefix has 3 to 15 characters, and fewer when that is what keeps every project ID within 30. The reserved-project shortcut applies only to development. For a new, fully billed installation, the [preflight check](scripts/preflight.py) requires more than 85 minutes left in that six-hour window.
 - Use the [existing Google Group guide](docs/domain-groups.md) for team access. Keep `groups` empty for a pilot without human access. To enable it at the outset, map each selected owner group to its approved primary email after setting up Google Groups for GKE. The role bindings permit cluster discovery, project metrics and namespace observation. An email address alone cannot verify membership.
 - Before writing private settings, independently match the project, cluster and API endpoint in `MANAGEMENT_CONTEXT` to the approved management installation. The [script](scripts/install-settings.sh) checks the settings, environment name, namespace and presence of `management-root`. Those checks alone cannot distinguish two management clusters. Run only the command for the intended environment. Never add keys, tokens or passwords. Treat rendered plans as private.
 
@@ -46,35 +82,37 @@ scripts/install-settings.sh "$MANAGEMENT_CONTEXT" /private/path/staging.json sta
 scripts/install-settings.sh "$MANAGEMENT_CONTEXT" /private/path/production.json production
 ```
 
+For another environment, the last word is its name, not its folder.
+
 ### Activation
 
 Before merging a new request, follow the [handoff checks](#rehearse-an-isolated-handoff). Confirm billing capacity. If installations share this branch, include the intended project hash in `managementTarget`. Omitting it targets every installation on that branch. Then prepare the two other repositories. Their Argo CD applications appear after the first `management-root` sync, so do that sync while `bootstrap` is still `false`.
 
 - **Network.** Merge and sync the environment's folder in [platform-network](https://github.com/platform-factory/platform-network). The writer looks for fixed names, such as `dev-vpc` and `dev-subnet`.
-- **Grants.** Merge and sync the new cluster's grants in [platform-access](https://github.com/platform-factory/platform-access), both its own folder and `images`. Without the second, its services cannot download their images, and the writer does not notice. The names of the six machine grants there, such as `dev-node-runtime` and `dev-node-pull`, are fixed, because the writer looks for them.
+- **Grants.** Merge and sync the new cluster's grants in [platform-access](https://github.com/platform-factory/platform-access), both its own folder and `images`. Without the second, its services cannot download their images, and the writer does not notice. The names of each environment's two machine grants there, such as `dev-node-runtime` and `dev-node-pull`, are fixed, because the writer looks for them.
 
 Both show errors until the project, its APIs and its machine account exist. Then they turn Ready by themselves, because Config Connector keeps trying. It tries again within about 2 minutes after an error from Google. An object that waits for another object can take up to 15 minutes to notice it, and several can wait in a row. If the writer runs out of time, sync again. It continues where it stopped.
 
-Review a change setting **both** `enabled` and `bootstrap` to `true` in the intended environment's declaration. Leave the other declarations unchanged. For staging and production, confirm the child chart has [values-staging.yaml](https://github.com/platform-factory/platform-config/blob/main/fleet/dev/values-staging.yaml) or [values-production.yaml](https://github.com/platform-factory/platform-config/blob/main/fleet/dev/values-production.yaml) and that platform-apps lists only services that should run there. They use these files even though the shared chart path is `fleet/dev`. Development uses the chart defaults.
+Review a change setting **both** `enabled` and `bootstrap` to `true` in the intended environment's declaration. Leave the other declarations unchanged. Confirm that `fleetRevision` in the private settings is a commit where the child chart lists the environment and has its values file, such as [values-staging.yaml](https://github.com/platform-factory/platform-config/blob/main/fleet/dev/values-staging.yaml), and that platform-apps lists only services that should run there. Every environment uses the shared chart path `fleet/dev`. Development needs no values file, because the chart's defaults are for it.
 
 The Python jobs use pinned image digests and download checksum-verified Helm, kubectl and Argo CD chart archives. Permit HTTPS access to Google APIs, Docker Hub, dl.k8s.io, get.helm.sh and GitHub including release assets. Workload nodes can reach upstream images through NAT.
 
-1. The writer first looks for the environment's network and for the two grants the cluster's machines need. It stops if one is missing, or if a grant, or the network's project, public domain or ranges, does not match the settings. It then creates Config Connector objects in dependency order and waits for each generation to report Ready. Before it attaches a domain's project or creates the cluster, it waits until the network and the two grants are Ready. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
+1. The writer first looks for the environment's network and for the two grants the cluster's machines need. It stops if one is missing, or if a grant, or the network's project, region, public domain or ranges, does not match the settings. It then creates Config Connector objects in dependency order and waits for each generation to report Ready. Before it attaches a domain's project or creates the cluster, it waits until the network and the two grants are Ready. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
 2. The installer compares the observed cluster endpoint with the GKE API. It uses a short-lived metadata token and a temporary kubeconfig. It refuses a foreign installation and verifies the installed source and paused sync setting. Complete an independently authorized manual sync and check the actual deployed revision and health. All environments use the same management service accounts. The conditional installer grant applies to the selected platform project. Schedule separate windows to avoid overlapping access.
-3. Check `environment-writer-staging` and `child-installer-staging` in the management `environments` namespace. For development or production, use the `-dev` or `-prod` suffix. Confirm the VPC attachment, cluster identity, child `argocd/workload-root`, each domain project and namespace independently. Inspect only redacted status details. Then run the [comparison](https://github.com/platform-factory/platform-access#what-the-comparison-reads) in platform-access. The writer trusts the Ready mark on the network and the two machine grants. The mark on a grant can stay for a while after the grant is gone from Google Cloud. There is no automatic rollback of cloud objects.
+3. Check `environment-writer-<folder>` and `child-installer-<folder>` in the management `environments` namespace, such as `environment-writer-staging`. Confirm the VPC attachment, cluster identity, child `argocd/workload-root`, each domain project and namespace independently. Inspect only redacted status details. Then run the [comparison](https://github.com/platform-factory/platform-access#what-the-comparison-reads) in platform-access. The writer trusts the Ready mark on the network and the two machine grants. The mark on a grant can stay for a while after the grant is gone from Google Cloud. There is no automatic rollback of cloud objects.
 4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. Future workload syncs remain manual on the child cluster. With both installers retired, verify that the `child-installer` and `environment-writer` Roles in the `environments` namespace have empty rules, and the `environment-writer` Role in `platform-access` too.
 5. The conditional installer grant expires at its original cutoff. To revoke it early, verify the completed job, project, service account and exact condition. Retire only the matching Config Connector IAMPolicyMember with its existing abandon policy, then remove that exact conditional IAM binding. Check that the installer has no remaining Container Admin binding in the child project.
 
 ### Public web addresses
 
-Only production can be public. In [prod.json](apps/files/prod.json), set both fields, or remove both to keep production private:
+Only an environment marked `production: true` can be public. In its declaration, here [prod.json](apps/files/prod.json), set both fields, or remove both to keep it private:
 
 - `publicDomain`: a domain you control. This project uses `juniperbaylabs.com`, which belongs to a made-up company.
 - `publicClientCas`: the root certificates the gateway trusts. It refuses every caller without a client certificate that one of them signed. They are public. Keep every private key out of Git.
 
 Put a proxy that holds the client certificate in front of the gateway. [ADR-0029](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0029-cloudflare-in-front-of-production.md) explains why this project uses Cloudflare, and why visitors sign in there first.
 
-The address itself comes from `prod/edge.yaml` in platform-network. Use the same domain there, and sync it before you request production. The writer waits for these objects, all named `prod-edge`:
+The address itself comes from `prod/edge.yaml` in platform-network. Use the same domain there, and sync it before you request production. The writer waits for these objects, all named `prod-edge`, or `<folder>-edge` for another environment:
 
 - A global IP address.
 - A certificate for every name directly under the domain.

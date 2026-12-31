@@ -49,7 +49,7 @@ metadata, and the RoleBinding.
 
 Follow the [initial installation](../README.md#initial-installation) for just
 that environment. Use `environment-settings` for development and
-`environment-settings-staging` for staging and
+`environment-settings-<folder>` for any other environment, such as
 `environment-settings-prod` for production. The writer configures the cluster
 with `gke-security-groups@example.org` in this example. Two IAMPolicyMember
 objects target `group:team@example.org`. The child root passes `team@example.org`

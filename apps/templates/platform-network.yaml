@@ -1,5 +1,5 @@
 {{- /*
-Applies the platform-network repository: each environment's network and production's public address.
+Applies the platform-network repository: each environment's network, and its public address if it has one.
 It shares the "environments" namespace and its Google identity, because the clusters name their network there.
 */ -}}
 # Only this repository, this namespace and these twelve kinds.
@@ -26,7 +26,7 @@ spec:
     - group: certificatemanager.cnrm.cloud.google.com
       kind: {{ $kind }}
     {{- end }}
-{{- range $folder := list "dev" "staging" "prod" }}
+{{- range $folder := include "management.folders" . | mustFromJson }}
 ---
 # Nothing is applied until an administrator syncs an exact commit.
 apiVersion: argoproj.io/v1alpha1
@@ -41,7 +41,7 @@ spec:
   project: platform-network
   source:
     repoURL: {{ printf "https://github.com/%s/platform-network.git" $.Values.gitOwner | quote }}
-    path: {{ $folder }}
+    path: {{ $folder | quote }}
     targetRevision: main
   destination:
     server: https://kubernetes.default.svc

@@ -11,7 +11,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
+from test_handoff import ROOT  # noqa: E402  Also brings the tests' own environments.
+
 sys.path.insert(0, str(ROOT / "scripts"))
 import installer_window  # noqa: E402
 

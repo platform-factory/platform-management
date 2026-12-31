@@ -174,6 +174,8 @@ class WriterPreflight(unittest.TestCase):
             # An end date would take the grant away later.
             ("IAMPolicyMember", {"condition": {"title": "until", "expression": "false"}}),
             ("ComputeSubnetwork", {"ipCidrRange": "10.9.0.0/24"}),
+            # The cluster's region is fixed, so a network elsewhere would fail late.
+            *((kind, {"region": "europe-west1"}) for kind in ("ComputeSubnetwork", "ComputeRouter", "ComputeRouterNAT")),
             ("ComputeSubnetwork", {"secondaryIpRange": [pods]}),
             ("ComputeSubnetwork", {"secondaryIpRange": [pods, services | {"ipCidrRange": "10.9.0.0/22"}]}),
         ):
@@ -202,6 +204,9 @@ class WriterPreflight(unittest.TestCase):
             others = [other]
             if "domain" in wrong["spec"]:
                 others.append(wrong | {"spec": wrong["spec"] | {"domain": "other.example"}})
+            if "hostname" in wrong["spec"]:
+                self.assertTrue(wrong["spec"]["hostname"].startswith("*."))
+                others.append(wrong | {"spec": wrong["spec"] | {"hostname": "*.other.example"}})
             for answer in others:
                 with (
                     self.subTest(kind=wrong["kind"]),
@@ -289,7 +294,7 @@ class WriterPreflight(unittest.TestCase):
         self.assert_stopped_at_the_wait(written)
 
     def test_writer_looks_for_exactly_this_network(self):
-        # Written out in full. platform-network must hold the same names and ranges.
+        # Written out in full, for the tests' own environments.
         cases = {
             "development": ("dev", "10.120.0.0/24", "10.121.0.0/19", "10.122.0.0/22"),
             "staging": ("staging", "10.130.0.0/24", "10.131.0.0/19", "10.132.0.0/22"),
@@ -324,7 +329,9 @@ class WriterPreflight(unittest.TestCase):
                     r["kind"]: {"projectRef": {"name": "example-prod-platform"}} for r in rows if "Certificate" in r["kind"]
                 }
                 if slug == "prod":
-                    certificates_only["CertificateManagerDNSAuthorization"]["domain"] = env(slug)["publicDomain"]
+                    domain = env(slug)["publicDomain"]
+                    certificates_only["CertificateManagerDNSAuthorization"]["domain"] = domain
+                    certificates_only["CertificateManagerCertificateMapEntry"]["hostname"] = "*." + domain
                 self.assertEqual(
                     {r["kind"]: r["spec"] for r in rows if r["spec"]},
                     certificates_only
@@ -335,7 +342,10 @@ class WriterPreflight(unittest.TestCase):
                                 {"rangeName": "pods", "ipCidrRange": pods},
                                 {"rangeName": "services", "ipCidrRange": services},
                             ],
-                        }
+                            "region": "us-central1",
+                        },
+                        "ComputeRouter": {"region": "us-central1"},
+                        "ComputeRouterNAT": {"region": "us-central1"},
                     },
                 )
 
@@ -354,7 +364,7 @@ class WriterPreflight(unittest.TestCase):
             self.assertFalse([r for r in grants if node in r["spec"]["member"]])
 
     def test_writer_looks_for_exactly_these_machine_grants(self):
-        # Written out in full. platform-access must hold the same names and specs.
+        # Written out in full. platform-access must hold the same names and specs for its environments.
         cases = {
             "development": (
                 "dev-node-runtime",
@@ -593,9 +603,11 @@ class DomainGroups(unittest.TestCase):
                     args = [os.environ.get("HELM", "helm"), "template", "workload-root", str(chart)]
                     for path in source["helm"].get("valueFiles", []):
                         args += ["-f", str(chart / path)]
+                    # The chart may list other environments than the tests do.
+                    known = {name: {"folder": slug, "production": False} for name, slug in ENVIRONMENTS}
                     output = subprocess.check_output(
                         [*args, "-f", "-"],
-                        input=json.dumps(source["helm"]["valuesObject"]),
+                        input=json.dumps(source["helm"]["valuesObject"] | {"environments": known}),
                         text=True,
                     )
                     docs = [obj for obj in yaml.safe_load_all(output) if obj]
