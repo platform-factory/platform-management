@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "bootstrap": true,
+  "bootstrap": false,
   "environment": "shared-prod",
   "production": true,
   "cluster": "sharedprd-primary",
@@ -13,5 +13,14 @@
     "master": "172.25.255.240/28"
   },
   "domainRevision": "ea18ceb1c37067610d8fc8f10abcb28fcc1d40c1",
-  "registryDigest": "5a70e8337b58c26622cbc71cedf4d850e2f5edeeb003845825dd1b641d17f1d5"
+  "registryDigest": "5a70e8337b58c26622cbc71cedf4d850e2f5edeeb003845825dd1b641d17f1d5",
+  "buckets": {
+    "platformProject": "pf-b62b8328-sharedprd-platform",
+    "platformNumber": "641990866608",
+    "revision": "487f67c98120f62d06cff8301a05084711158fc6",
+    "services": [
+      "observe/loki",
+      "observe/mimir"
+    ]
+  }
 }
