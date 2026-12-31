@@ -1,6 +1,6 @@
 {
   "enabled": true,
-  "bootstrap": false,
+  "bootstrap": true,
   "environment": "shared-prod",
   "production": true,
   "cluster": "sharedprd-primary",
