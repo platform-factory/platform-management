@@ -56,7 +56,7 @@ spec:
   project: platform-access
   source:
     repoURL: {{ printf "https://github.com/%s/platform-access.git" $.Values.gitOwner | quote }}
-    path: {{ $folder }}
+    path: {{ $folder | quote }}
     targetRevision: main
   destination:
     server: https://kubernetes.default.svc

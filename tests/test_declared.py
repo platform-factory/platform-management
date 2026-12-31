@@ -35,7 +35,7 @@ LARGE = {
     "live": declaration("live", "live", 40, True, publicDomain="example.org", publicClientCas=[CA]),
     # Shared tools run in environments like any other, for a domain that may run nowhere else.
     "toolstest": declaration("toolstest", "shared-tools-test", 50),
-    "tools": declaration("tools", "shared-tools", 60, True),
+    "tools": declaration("tools", "shared-tools", 60, True, spot=False),
 }
 
 
@@ -141,6 +141,9 @@ class Declared(unittest.TestCase):
             ("a folder that platform-access uses", {"images": declaration("images", "images", 20)}, True),
             ("management itself", {"mgmt": declaration("mgmt", "management", 20)}, True),
             ("two files for one environment", {"dev": dev, "other": declaration("other", "development", 30)}, True),
+            ("a folder that YAML reads as false", {"no": declaration("no", "norway", 20)}, True),
+            ("a name that YAML reads as true", {"dev": dict(dev, environment="on")}, False),
+            ("production on Spot machines", {"dev": dict(dev, production=True, spot=True)}, False),
             ("another cluster's name", {"dev": dict(dev, cluster="live-primary")}, True),
             ("no environment name", {"dev": {k: v for k, v in dev.items() if k != "environment"}}, True),
             ("no mark", {"dev": {k: v for k, v in dev.items() if k != "production"}}, False),
@@ -158,6 +161,10 @@ class Declared(unittest.TestCase):
         with installed(LARGE | {"live": dict(LARGE["live"], ranges=LARGE["dev"]["ranges"])}):
             with self.assertRaisesRegex(ValueError, "disjoint"):
                 resources(*request("live"))
+        second = declaration("second", "second", 70, True, publicDomain="example.org", publicClientCas=[CA])
+        with installed(LARGE | {"second": second}):
+            with self.assertRaisesRegex(ValueError, "live already has this public domain"):
+                resources(*request("second"))
         # The clusters refuse a domain named like a folder. Refuse it before anything is created.
         with installed(LARGE):
             for domain in ("live", "live-orders", "tools-x"):

@@ -174,6 +174,8 @@ class WriterPreflight(unittest.TestCase):
             # An end date would take the grant away later.
             ("IAMPolicyMember", {"condition": {"title": "until", "expression": "false"}}),
             ("ComputeSubnetwork", {"ipCidrRange": "10.9.0.0/24"}),
+            # The cluster's region is fixed, so a network elsewhere would fail late.
+            *((kind, {"region": "europe-west1"}) for kind in ("ComputeSubnetwork", "ComputeRouter", "ComputeRouterNAT")),
             ("ComputeSubnetwork", {"secondaryIpRange": [pods]}),
             ("ComputeSubnetwork", {"secondaryIpRange": [pods, services | {"ipCidrRange": "10.9.0.0/22"}]}),
         ):
@@ -202,6 +204,9 @@ class WriterPreflight(unittest.TestCase):
             others = [other]
             if "domain" in wrong["spec"]:
                 others.append(wrong | {"spec": wrong["spec"] | {"domain": "other.example"}})
+            if "hostname" in wrong["spec"]:
+                self.assertTrue(wrong["spec"]["hostname"].startswith("*."))
+                others.append(wrong | {"spec": wrong["spec"] | {"hostname": "*.other.example"}})
             for answer in others:
                 with (
                     self.subTest(kind=wrong["kind"]),
@@ -324,7 +329,9 @@ class WriterPreflight(unittest.TestCase):
                     r["kind"]: {"projectRef": {"name": "example-prod-platform"}} for r in rows if "Certificate" in r["kind"]
                 }
                 if slug == "prod":
-                    certificates_only["CertificateManagerDNSAuthorization"]["domain"] = env(slug)["publicDomain"]
+                    domain = env(slug)["publicDomain"]
+                    certificates_only["CertificateManagerDNSAuthorization"]["domain"] = domain
+                    certificates_only["CertificateManagerCertificateMapEntry"]["hostname"] = "*." + domain
                 self.assertEqual(
                     {r["kind"]: r["spec"] for r in rows if r["spec"]},
                     certificates_only
@@ -335,7 +342,10 @@ class WriterPreflight(unittest.TestCase):
                                 {"rangeName": "pods", "ipCidrRange": pods},
                                 {"rangeName": "services", "ipCidrRange": services},
                             ],
-                        }
+                            "region": "us-central1",
+                        },
+                        "ComputeRouter": {"region": "us-central1"},
+                        "ComputeRouterNAT": {"region": "us-central1"},
                     },
                 )
 

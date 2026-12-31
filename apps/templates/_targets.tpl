@@ -6,7 +6,7 @@ each file in full. This repeats only what decides a name in this chart.
 {{- $folders := list -}}
 {{- range $path, $_ := .Files.Glob "files/*.json" -}}
   {{- $folder := base $path | trimSuffix ".json" -}}
-  {{- if or (not (regexMatch "^[a-z][a-z0-9]{0,16}$" $folder)) (has $folder (list "images" "scripts" "mgmt")) -}}
+  {{- if or (not (regexMatch "^[a-z][a-z0-9]{0,16}$" $folder)) (has $folder (list "images" "scripts" "mgmt" "y" "n" "yes" "no" "on" "off" "true" "false" "null")) -}}
     {{- fail (printf "%s cannot name an environment" $path) -}}
   {{- end -}}
   {{- $folders = append $folders $folder -}}

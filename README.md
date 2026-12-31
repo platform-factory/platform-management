@@ -24,7 +24,7 @@ You choose the names and how many there are. `production: true` is what allows a
 
 ### Add an environment
 
-Pick a name, such as `live`, and a folder. The folder starts the name of everything in Google Cloud, so it is one short word of lowercase letters and digits, without a hyphen. It can be the same word. A project ID may have at most 30 characters: your prefix, the folder and the longest domain name (or `platform`), with a hyphen between them.
+Pick a name, such as `live`, and a folder. The folder is part of every name in Google Cloud, so it is one short word of lowercase letters and digits, without a hyphen. It can be the same word. Neither can be a word that YAML reads as true, false or nothing, such as `no` or `on`. A project ID may have at most 30 characters: your prefix, the folder and the longest domain name (or `platform`), with a hyphen between them.
 
 Steps 1 to 5 create nothing and cost nothing. In steps 3 and 4, change `scripts/check.py` in a pull request of its own first, because those repositories refuse both in one.
 
@@ -32,14 +32,19 @@ Steps 1 to 5 create nothing and cost nothing. In steps 3 and 4, change `scripts/
 2. **[platform-domains](https://github.com/platform-factory/platform-domains).** Add the name to `environments` in `catalog.yaml`, and to the `domain.yaml` of every domain that may run there.
 3. **[platform-network](https://github.com/platform-factory/platform-network#add-an-environment).** Add it to `ENVIRONMENTS` in `scripts/check.py`. Then copy a folder, and choose address ranges that nothing else uses.
 4. **[platform-access](https://github.com/platform-factory/platform-access#add-an-environment).** Add it to `ENVIRONMENTS` in `scripts/check.py`, with its domains. Then copy a folder and add its grant in `images/pull.yaml`.
-5. **Here.** Copy `staging.json` to `<folder>.json`. Change `environment`, `production`, `cluster` and `ranges`, and leave `bootstrap` at `false`.
-6. **Compare all five.** Put checkouts of the other four side by side in one folder, then run this. It reads files only.
+5. **Here.** Copy `staging.json` to `<folder>.json`, and leave `bootstrap` at `false`.
+   - Change `environment`, `production` and `cluster`.
+   - Use the `ranges` from step 3, with the same number after each slash as staging has.
+   - Remove `spot` if it is production. Staging runs on [Spot machines](#spot-machines), which Google can take back at any time.
+   - For a public address, add [the two public fields](#public-web-addresses).
+   - `domainRevision` and `registryDigest` still have staging's values. The [installation inputs](#installation-inputs) say how to make yours. The writer refuses to start until they are right.
+6. **Compare all five.** Put checkouts of the other four side by side in one folder, then run this. It reads files only. Run it again whenever one of the five changes an environment, because nothing runs it for you.
 
    ```sh
    python3 scripts/check_repositories.py FOLDER
    ```
 
-Then create it with the [private settings](#authority-and-private-settings) and [activation](#activation) below. That is where the costs start.
+Then move `management-root` to the merged commit, and create the environment with the [private settings](#authority-and-private-settings) and [activation](#activation) below. That is where the costs start.
 
 Services do not move there by themselves. Publish a new path in platform-config that includes it, and move every cluster to that commit before a service names the path.
 
@@ -77,6 +82,8 @@ scripts/install-settings.sh "$MANAGEMENT_CONTEXT" /private/path/staging.json sta
 scripts/install-settings.sh "$MANAGEMENT_CONTEXT" /private/path/production.json production
 ```
 
+For another environment, the last word is its name, not its folder.
+
 ### Activation
 
 Before merging a new request, follow the [handoff checks](#rehearse-an-isolated-handoff). Confirm billing capacity. If installations share this branch, include the intended project hash in `managementTarget`. Omitting it targets every installation on that branch. Then prepare the two other repositories. Their Argo CD applications appear after the first `management-root` sync, so do that sync while `bootstrap` is still `false`.
@@ -90,7 +97,7 @@ Review a change setting **both** `enabled` and `bootstrap` to `true` in the inte
 
 The Python jobs use pinned image digests and download checksum-verified Helm, kubectl and Argo CD chart archives. Permit HTTPS access to Google APIs, Docker Hub, dl.k8s.io, get.helm.sh and GitHub including release assets. Workload nodes can reach upstream images through NAT.
 
-1. The writer first looks for the environment's network and for the two grants the cluster's machines need. It stops if one is missing, or if a grant, or the network's project, public domain or ranges, does not match the settings. It then creates Config Connector objects in dependency order and waits for each generation to report Ready. Before it attaches a domain's project or creates the cluster, it waits until the network and the two grants are Ready. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
+1. The writer first looks for the environment's network and for the two grants the cluster's machines need. It stops if one is missing, or if a grant, or the network's project, region, public domain or ranges, does not match the settings. It then creates Config Connector objects in dependency order and waits for each generation to report Ready. Before it attaches a domain's project or creates the cluster, it waits until the network and the two grants are Ready. It has no Kubernetes delete or update permission. Replays check the original request fingerprints. Changed inputs on an existing object require an explicit migration.
 2. The installer compares the observed cluster endpoint with the GKE API. It uses a short-lived metadata token and a temporary kubeconfig. It refuses a foreign installation and verifies the installed source and paused sync setting. Complete an independently authorized manual sync and check the actual deployed revision and health. All environments use the same management service accounts. The conditional installer grant applies to the selected platform project. Schedule separate windows to avoid overlapping access.
 3. Check `environment-writer-<folder>` and `child-installer-<folder>` in the management `environments` namespace, such as `environment-writer-staging`. Confirm the VPC attachment, cluster identity, child `argocd/workload-root`, each domain project and namespace independently. Inspect only redacted status details. Then run the [comparison](https://github.com/platform-factory/platform-access#what-the-comparison-reads) in platform-access. The writer trusts the Ready mark on the network and the two machine grants. The mark on a grant can stay for a while after the grant is gone from Google Cloud. There is no automatic rollback of cloud objects.
 4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. Future workload syncs remain manual on the child cluster. With both installers retired, verify that the `child-installer` and `environment-writer` Roles in the `environments` namespace have empty rules, and the `environment-writer` Role in `platform-access` too.
