@@ -10,7 +10,7 @@ Each request plans a Shared VPC host project, a GKE cluster and one attached pro
 
 ## Environments
 
-Every `apps/files/<folder>.json` is one environment. There is no other list of them here. This installation declares five, and all of them have `bootstrap` switched off. **The two shared ones are not created yet.** [ADR-0038](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0038-two-shared-services-environments.md) says what they are for.
+Every `apps/files/<folder>.json` is one environment. There is no other list of them here. This installation declares five, and all of them have `bootstrap` switched off. The two shared ones were created on 31 December 2026. [ADR-0038](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0038-two-shared-services-environments.md) says what they are for.
 
 | Declaration | Environment | Cluster | Project suffixes |
 |---|---|---|---|
