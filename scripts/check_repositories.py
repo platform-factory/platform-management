@@ -107,6 +107,12 @@ def problems(checkouts):
         if name != "development" and (not own.is_file() or read(own).get("releaseEnvironment") != name):
             differs("platform-config", f"needs fleet/dev/{own.name} with releaseEnvironment: {name}")
 
+        given = (read(own).get("allowances") or {}) if own.is_file() else {}
+        for service in (env.get("buckets") or {}).get("services", []):
+            domain, _, short = service.partition("/")
+            if not (given.get(domain) or {}).get(short, {}).get("bucket"):
+                differs("platform-config", f"does not let {service} reach a bucket: see allowances in fleet/dev/{own.name}")
+
         approved = [team for team in teams if name in team["environments"]]
         if name not in catalog["environments"]:
             differs("platform-domains", "does not have it under environments in catalog.yaml")

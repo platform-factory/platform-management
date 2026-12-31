@@ -105,6 +105,25 @@ The Python jobs use pinned image digests and download checksum-verified Helm, ku
 4. After a successful handoff, keep `enabled: true` and merge `bootstrap: false`. This retires that environment's hooks on future management syncs. Future workload syncs remain manual on the child cluster. With both installers retired, verify that the `child-installer` and `environment-writer` Roles in the `environments` namespace have empty rules, and the `environment-writer` Role in `platform-access` too.
 5. The conditional installer grant expires at its original cutoff. To revoke it early, verify the completed job, project, service account and exact condition. Retire only the matching Config Connector IAMPolicyMember with its existing abandon policy, then remove that exact conditional IAM binding. Check that the installer has no remaining Container Admin binding in the child project.
 
+### Buckets
+
+A service asks for a bucket in its own repository, in `resources/<folder>/storage.yaml`. Management makes it, so a workload cluster needs neither Config Connector nor rights in Google Cloud. [platform-config](https://github.com/platform-factory/platform-config/tree/main/fleet#disks-and-buckets) explains the request. An environment gives a bucket only to the services its declaration names:
+
+```json
+"buckets": {
+  "platformProject": "example-live-platform",
+  "platformNumber": "123456789012",
+  "revision": "<a commit of platform-config>",
+  "services": ["observe/loki", "observe/mimir"]
+}
+```
+
+- `platformProject` is the environment's platform project, and `platformNumber` its number. Google picks it when the project is created, so add `buckets` after that: `gcloud projects describe "$PLATFORM_PROJECT" --format='value(projectNumber)'`.
+- `revision` is the commit whose `fleet/storage` chart turns a request into objects. The chart decides what is possible: one private bucket in the domain's own project, and access for that service's own workloads.
+- `services` must also have `bucket: true` under `allowances` in platform-config, which opens the network. `scripts/check_repositories.py` compares the two.
+
+After a `management-root` sync, each service has an Application named `bucket-<folder>-<domain>-<service>`. Read what it would change, then sync it. The bucket needs Google's storage service, which is on in every new project. A later change to the request waits for the next sync. Nothing here deletes a bucket: take the service out of the list and the bucket stays, with its data and its cost.
+
 ### Public web addresses
 
 Only an environment marked `production: true` can be public. In its declaration, here [prod.json](apps/files/prod.json), set both fields, or remove both to keep it private:
