@@ -289,7 +289,7 @@ class WriterPreflight(unittest.TestCase):
         self.assert_stopped_at_the_wait(written)
 
     def test_writer_looks_for_exactly_this_network(self):
-        # Written out in full. platform-network must hold the same names and ranges.
+        # Written out in full, for the tests' own environments.
         cases = {
             "development": ("dev", "10.120.0.0/24", "10.121.0.0/19", "10.122.0.0/22"),
             "staging": ("staging", "10.130.0.0/24", "10.131.0.0/19", "10.132.0.0/22"),
@@ -354,7 +354,7 @@ class WriterPreflight(unittest.TestCase):
             self.assertFalse([r for r in grants if node in r["spec"]["member"]])
 
     def test_writer_looks_for_exactly_these_machine_grants(self):
-        # Written out in full. platform-access must hold the same names and specs.
+        # Written out in full. platform-access must hold the same names and specs for its environments.
         cases = {
             "development": (
                 "dev-node-runtime",
@@ -593,9 +593,11 @@ class DomainGroups(unittest.TestCase):
                     args = [os.environ.get("HELM", "helm"), "template", "workload-root", str(chart)]
                     for path in source["helm"].get("valueFiles", []):
                         args += ["-f", str(chart / path)]
+                    # The chart may list other environments than the tests do.
+                    known = {name: {"folder": slug, "production": False} for name, slug in ENVIRONMENTS}
                     output = subprocess.check_output(
                         [*args, "-f", "-"],
-                        input=json.dumps(source["helm"]["valuesObject"]),
+                        input=json.dumps(source["helm"]["valuesObject"] | {"environments": known}),
                         text=True,
                     )
                     docs = [obj for obj in yaml.safe_load_all(output) if obj]

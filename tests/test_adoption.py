@@ -3,9 +3,7 @@
 import copy
 import json
 import os
-from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,7 +11,7 @@ from unittest.mock import patch
 
 import yaml
 
-from test_handoff import INSTALLER, PROJECT, ROOT, child, env, plan, resources, runner, settings
+from test_handoff import EXAMPLES, INSTALLER, PROJECT, chart_with, child, env, plan, resources, runner, settings
 
 
 def example(target="development"):
@@ -236,8 +234,7 @@ class Adoption(unittest.TestCase):
 
     def test_writer_role_matches_the_plan(self):
         with tempfile.TemporaryDirectory() as path:
-            chart = Path(path) / "apps"
-            shutil.copytree(ROOT / "apps", chart)
+            chart = chart_with(EXAMPLES, path)
             (chart / "files/dev.json").write_text(json.dumps(env()))
             values = (
                 f"gitOwner=example-enterprise,managementProject={PROJECT},installerEmail={INSTALLER},"

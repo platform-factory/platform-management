@@ -20,7 +20,7 @@ This reads the named context from local kubeconfig and compares the file's `inst
 
 ## Recover an incomplete handoff
 
-1. Verify the intended management cluster, `argocd/management-root` source revision and project ownership. Inspect `environment-writer-dev` and `child-installer-dev` in `environments`. For staging or production use the `-staging` or `-prod` suffix and that environment's settings file. Check for active attempts before retrying. Verify the child's `argocd/workload-root` independently when available. If it is healthy, investigate application issues locally in the child.
+1. Verify the intended management cluster, `argocd/management-root` source revision and project ownership. Inspect `environment-writer-<folder>` and `child-installer-<folder>` in `environments`, such as `environment-writer-dev`, with that environment's settings file. Check for active attempts before retrying. Verify the child's `argocd/workload-root` independently when available. If it is healthy, investigate application issues locally in the child.
 2. Resolve the original failure. Stop on conflicting ownership, request fingerprints or lost management state. Follow the [recovery and retirement guidance](../README.md#retry-and-retirement) before proceeding. Never change project IDs, reservation mode, billing, groups or ownership markers to force a retry.
 3. For an expired, incomplete bootstrap, obtain a new one-time approval. Preserve the approved settings privately. Change only the UTC expiry in a private copy and compare it with the original.
 

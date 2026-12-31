@@ -2,6 +2,7 @@
   "enabled": true,
   "bootstrap": false,
   "environment": "staging",
+  "production": false,
   "cluster": "staging-primary",
   "region": "us-central1",
   "zone": "us-central1-a",

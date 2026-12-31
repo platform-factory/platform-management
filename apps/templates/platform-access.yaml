@@ -41,7 +41,7 @@ spec:
       kind: IAMPolicyMember
     - group: iam.cnrm.cloud.google.com
       kind: IAMWorkloadIdentityPoolProvider
-{{- range $folder := list "dev" "staging" "prod" "images" }}
+{{- range $folder := append (include "management.folders" . | mustFromJson) "images" }}
 ---
 # Nothing is applied until an administrator syncs an exact commit.
 apiVersion: argoproj.io/v1alpha1

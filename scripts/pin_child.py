@@ -15,7 +15,7 @@ def migration(root, environment, cluster, old, new, owner, public=None):
     source, status = spec["source"], root["status"]
     values = source["helm"]["valuesObject"]
     if not (
-        environment in ("development", "staging", "production")
+        environment in plan.TARGETS
         and root["kind"] == "Application"
         and meta["name"] == "workload-root"
         and meta["namespace"] == "argocd"
