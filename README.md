@@ -10,6 +10,8 @@ Management applies [platform-network](https://github.com/platform-factory/platfo
 
 Each request plans a Shared Virtual Private Cloud (VPC) host project, a Google Kubernetes Engine (GKE) cluster, and one attached project for each approved domain. The [offline installation trial](https://github.com/platform-factory/platform-factory/blob/main/docs/releases/adoption-candidate/README.md) tests this with other organizations, teams, and workloads. A plan gives nobody permission to deploy.
 
+[Falco](https://github.com/platform-factory/platform-config/tree/main/fleet/falco) watches the programs on this cluster's machines, and reports what looks like an attack. It blocks nothing. To update it, change `falcoRevision` in [`apps/values.yaml`](apps/values.yaml) to a commit that every environment already runs.
+
 ## Environments
 
 Every `apps/files/ENVIRONMENT_FOLDER.json` file declares one environment. `ENVIRONMENT_FOLDER` is the environment's short folder name, such as `staging`. There is no other list of environments here. This installation declares five, and all of them have `bootstrap` set to `false`. The two shared ones were created on December 31, 2026. For their purpose, see the architecture decision record (ADR) [ADR-0038: Two environments for shared services](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0038-two-shared-services-environments.md).

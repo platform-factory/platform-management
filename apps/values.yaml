@@ -3,3 +3,5 @@ managementProject: ""
 gitOwner: ""
 kccEmail: ""
 installerEmail: ""
+# Not set by Terraform: the commit of platform-config whose fleet/falco chart runs here. Every environment ran it first.
+falcoRevision: "6b0991b9959e2f2e41b3945ed88ff6b5d3306ebe"
