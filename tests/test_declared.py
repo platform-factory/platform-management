@@ -111,7 +111,7 @@ class Declared(unittest.TestCase):
                 docs = rendered(folder)
                 self.assertEqual(
                     {d["metadata"]["name"] for d in docs if d["kind"] == "Application"},
-                    {f"{kind}-{short}" for kind in ("network", "access") for short in files} | {"access-images"},
+                    {f"{kind}-{short}" for kind in ("network", "access") for short in files} | {"access-images", "platform-falco"},
                 )
 
     def test_a_new_environment_gets_its_own_jobs_and_settings(self):

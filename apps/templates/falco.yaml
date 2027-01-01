@@ -1,0 +1,150 @@
+{{- /*
+Falco watches what programs do on this cluster's machines, and reports what looks like an attack. It blocks
+nothing. The chart is the one that every environment runs, in platform-config's fleet/falco. What surrounds it
+here is a copy of platform-config's fleet/dev/templates/falco.yaml: change both together.
+*/ -}}
+{{- if not (regexMatch "^[0-9a-f]{40}$" .Values.falcoRevision) }}{{ fail "falcoRevision must be a full commit" }}{{ end -}}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: platform-falco
+  labels:
+    platform.thecloudgeek.io/environment: management
+    platform.thecloudgeek.io/area: security
+    # It reads folders of the machine, which no stricter level allows. The rule below allows only Falco.
+    pod-security.kubernetes.io/enforce: privileged
+  annotations:
+    argocd.argoproj.io/sync-wave: "-5"
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+---
+# No role is bound to it, and no pod gets its token.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: falco
+  namespace: platform-falco
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+automountServiceAccountToken: false
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: names-only
+  namespace: platform-falco
+  annotations:
+    argocd.argoproj.io/sync-wave: "-4"
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  egress:
+    # It looks up the address of the cluster's API, to notice who else talks to it.
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchExpressions:
+              - {key: k8s-app, operator: In, values: [kube-dns, node-local-dns]}
+      ports:
+        - {protocol: UDP, port: 53}
+        - {protocol: TCP, port: 53}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: pods.falco.platform.thecloudgeek.io
+  annotations:
+    argocd.argoproj.io/sync-wave: "-4"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  variables:
+    - name: pod
+      expression: object.spec
+  validations:
+    - expression: >-
+        variables.pod.serviceAccountName == "falco" &&
+        variables.pod.containers.size() == 1 &&
+        (!has(variables.pod.initContainers) || variables.pod.initContainers.size() == 0) &&
+        (!has(variables.pod.ephemeralContainers) || variables.pod.ephemeralContainers.size() == 0) &&
+        variables.pod.containers[0].image.matches("^mirror[.]gcr[.]io/falcosecurity/falco:[^@]+@sha256:[0-9a-f]{64}$")
+      message: Only Falco runs here, from an exact image.
+    - expression: >-
+        (!has(variables.pod.hostNetwork) || !variables.pod.hostNetwork) &&
+        (!has(variables.pod.hostPID) || !variables.pod.hostPID) &&
+        (!has(variables.pod.hostIPC) || !variables.pod.hostIPC) &&
+        variables.pod.containers.all(c, has(c.securityContext) &&
+          (!has(c.securityContext.privileged) || !c.securityContext.privileged) &&
+          has(c.securityContext.capabilities) && has(c.securityContext.capabilities.drop) &&
+          "ALL" in c.securityContext.capabilities.drop &&
+          (!has(c.securityContext.capabilities.add) || c.securityContext.capabilities.add.all(right,
+            right in ["BPF", "PERFMON", "SYS_RESOURCE", "SYS_PTRACE", "DAC_OVERRIDE"])))
+      message: Falco gets five named rights, and never full control of the machine.
+    - expression: >-
+        has(variables.pod.volumes) && variables.pod.volumes.all(v, has(v.emptyDir) || has(v.configMap) ||
+          (has(v.hostPath) && v.hostPath.path in
+            ["/run/containerd", "/boot", "/lib/modules", "/usr", "/etc", "/sys/kernel", "/proc"]))
+      message: Falco gets the named folders of the machine, and no token.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: pods.falco.platform.thecloudgeek.io
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+spec:
+  policyName: pods.falco.platform.thecloudgeek.io
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: platform-falco
+---
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: platform-falco
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  sourceRepos:
+    - https://github.com/{{ required "gitOwner required" .Values.gitOwner }}/platform-config.git
+  destinations:
+    - namespace: platform-falco
+      server: https://kubernetes.default.svc
+  namespaceResourceWhitelist:
+    - {group: "", kind: ConfigMap}
+    - {group: apps, kind: DaemonSet}
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-falco
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+    # With the last ones, so that a Falco that can't start never holds up this cluster's own work.
+    argocd.argoproj.io/sync-wave: "6"
+spec:
+  project: platform-falco
+  source:
+    repoURL: https://github.com/{{ required "gitOwner required" .Values.gitOwner }}/platform-config.git
+    targetRevision: {{ .Values.falcoRevision | quote }}
+    path: fleet/falco
+    helm:
+      releaseName: falco
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: platform-falco
+  syncPolicy:
+    automated:
+      selfHeal: true
+    syncOptions:
+      - FailOnSharedResource=true

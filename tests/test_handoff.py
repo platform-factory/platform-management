@@ -101,8 +101,9 @@ class Handoff(unittest.TestCase):
                 docs = list(yaml.safe_load_all(subprocess.check_output(helm)))
                 self.assertFalse(any(d["kind"] == "Secret" for d in docs))
                 # Google's workaround for the garbage collector is here with or without a request.
-                (rule,) = [d for d in docs if d["kind"] == "ValidatingAdmissionPolicy"]
-                (switch,) = [d for d in docs if d["kind"] == "ValidatingAdmissionPolicyBinding"]
+                # The only other rule is Falco's, which test_falco.py checks.
+                (rule,) = [d for d in docs if d["kind"] == "ValidatingAdmissionPolicy" and ".falco." not in d["metadata"]["name"]]
+                (switch,) = [d for d in docs if d["kind"] == "ValidatingAdmissionPolicyBinding" and ".falco." not in d["metadata"]["name"]]
                 self.assertEqual(rule["metadata"]["name"], "deny-garbage-collector-proxy")
                 self.assertEqual(rule["spec"]["matchConstraints"]["resourceRules"][0]["operations"], ["CONNECT"])
                 self.assertEqual(len(rule["spec"]["matchConditions"]), 1)
@@ -208,8 +209,9 @@ class Handoff(unittest.TestCase):
             ),
         }
         projects = {d["metadata"]["name"]: d["spec"] for d in docs if d["kind"] == "AppProject"}
-        self.assertEqual(set(projects), set(fences))
-        apps = [d for d in docs if d["kind"] == "Application"]
+        # Falco is the one program here from platform-config. test_falco.py checks it.
+        self.assertEqual(set(projects), set(fences) | {"platform-falco"})
+        apps = [d for d in docs if d["kind"] == "Application" and d["metadata"]["name"] != "platform-falco"]
         self.assertEqual(len(apps), 7)
         for name, (space, groups, names) in fences.items():
             repository = f"https://github.com/example-enterprise/{name}.git"
@@ -264,7 +266,8 @@ class Handoff(unittest.TestCase):
             options = kept["metadata"]["annotations"]["argocd.argoproj.io/sync-options"].split(",")
             self.assertLessEqual({"Prune=false", "Delete=false"}, set(options), kept["kind"])
         # Argo CD waits for every wave but the last. These start empty, so they must be last.
-        waves = {int(d["metadata"].get("annotations", {}).get("argocd.argoproj.io/sync-wave", 0)) for d in docs if d not in apps}
+        waves = {int(d["metadata"].get("annotations", {}).get("argocd.argoproj.io/sync-wave", 0)) for d in docs
+                 if d not in apps and (d["kind"], d["metadata"]["name"]) != ("Application", "platform-falco")}  # Falco shares the last wave.
         for app in apps:
             self.assertGreater(int(app["metadata"]["annotations"]["argocd.argoproj.io/sync-wave"]), max(waves | {5}))
 
