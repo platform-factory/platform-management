@@ -40,6 +40,8 @@ Pick a name, such as `live`, and a folder. The folder can be the same word as th
 
 Steps 1 to 5 create nothing and cost nothing. In steps 3 and 4, change `scripts/check.py` in a pull request of its own first, because those repositories refuse both changes in one.
 
+> **Caution:** Step 4 stops the [platform-access comparison](https://github.com/platform-factory/platform-access#what-the-comparison-reads) for every environment, including the ones that already run. From the first merge in that step until step 8 has created all the new projects, the comparison ends with `not found` and checks nothing. Run it just before that merge. To check the running environments between that merge and step 8, run it from the commit before the merge.
+
 To add the environment, change each repository in this order:
 
 1. **[platform-config](https://github.com/platform-factory/platform-config/tree/main/fleet#environments-and-paths).** Add the environment under `environments` in `fleet/dev/values.yaml`. Copy `values-staging.yaml` to `values-ENVIRONMENT_NAME.yaml`, and change the name inside. `ENVIRONMENT_NAME` is the name that you picked.

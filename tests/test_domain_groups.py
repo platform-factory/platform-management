@@ -204,6 +204,23 @@ class WriterPreflight(unittest.TestCase):
             others = [other]
             if "domain" in wrong["spec"]:
                 others.append(wrong | {"spec": wrong["spec"] | {"domain": "other.example"}})
+            if "managed" in wrong["spec"]:
+                # The way the live certificate looks, with the lines that Config Connector adds.
+                full = wrong["spec"] | {"location": "global", "resourceID": "prod-edge"}
+                authorization = [{"name": "prod-edge"}]
+                good = {"domains": ["*.example.org"], "dnsAuthorizationsRefs": authorization}
+                self.assertEqual(
+                    runner.standing([wrong], lambda row, full=full, good=good: successful(row | {"spec": full | {"managed": good}})), {}
+                )
+                for managed in (
+                    {"domains": ["*.other.example"], "dnsAuthorizationsRefs": authorization},
+                    {"domains": ["*.example.org", "*.other.example"], "dnsAuthorizationsRefs": authorization},
+                    {"dnsAuthorizationsRefs": authorization},
+                    {"domains": ["*.example.org"], "dnsAuthorizationsRefs": [{"name": "staging-edge"}]},
+                    None,
+                ):
+                    others.append(wrong | {"spec": full | {"managed": managed}})
+                others.append(wrong | {"spec": {k: v for k, v in full.items() if k != "managed"}})
             if "hostname" in wrong["spec"]:
                 self.assertTrue(wrong["spec"]["hostname"].startswith("*."))
                 others.append(wrong | {"spec": wrong["spec"] | {"hostname": "*.other.example"}})
@@ -331,6 +348,10 @@ class WriterPreflight(unittest.TestCase):
                 if slug == "prod":
                     domain = env(slug)["publicDomain"]
                     certificates_only["CertificateManagerDNSAuthorization"]["domain"] = domain
+                    certificates_only["CertificateManagerCertificate"]["managed"] = {
+                        "domains": ["*." + domain],
+                        "dnsAuthorizationsRefs": [{"name": "prod-edge"}],
+                    }
                     certificates_only["CertificateManagerCertificateMapEntry"]["hostname"] = "*." + domain
                 self.assertEqual(
                     {r["kind"]: r["spec"] for r in rows if r["spec"]},
@@ -612,6 +633,17 @@ class DomainGroups(unittest.TestCase):
                     )
                     docs = [obj for obj in yaml.safe_load_all(output) if obj]
                     rbac = [obj for obj in docs if obj["apiVersion"].startswith(RBAC + "/")]
+                    # The platform's own tools, such as the log collector, have roles for their own accounts.
+                    # Look at everything else: whatever is in the domain's namespace, or names anyone else.
+                    rbac = [
+                        obj
+                        for obj in rbac
+                        if obj["metadata"].get("namespace") == "orders"
+                        or any(
+                            who["kind"] != "ServiceAccount" or who["namespace"] == "orders"
+                            for who in obj.get("subjects") or []
+                        )
+                    ]
                     (ns,) = [
                         obj
                         for obj in docs
