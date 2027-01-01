@@ -531,7 +531,7 @@ def standing_network(cfg, env):
     """What the cluster needs from platform-network. The runner waits for it, never creates it.
 
     Only what must match the settings here is filled in: the project, the region, the public
-    domain and the subnet's ranges. platform-network decides everything else.
+    domain, its certificate and the subnet's ranges. platform-network decides everything else.
     """
     slug, ranges, host = TARGETS[environment(cfg)], env["ranges"], project_ids(cfg)[0]
     names = list(NETWORK.items())
@@ -555,6 +555,12 @@ def standing_network(cfg, env):
             spec["region"] = env["region"]
         if kind == "CertificateManagerDNSAuthorization":
             spec["domain"] = public_domain(env)
+        if kind == "CertificateManagerCertificate":
+            # The runner compares this block as a whole, so it needs the line that never changes too.
+            spec["managed"] = {
+                "domains": ["*." + public_domain(env)],
+                "dnsAuthorizationsRefs": [{"name": f"{slug}-{name}"}],
+            }
         if kind == "CertificateManagerCertificateMapEntry":
             spec["hostname"] = "*." + public_domain(env)
         rows.append(
